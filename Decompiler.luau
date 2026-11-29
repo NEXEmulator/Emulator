@@ -433,6 +433,10 @@ OpTableV14[#OpTableV14 + 1] = NewOpcode("FASTPCALL", "iAC", 0xEB)
 local OpTableV100 = {}
 for _, op in ipairs(OpTableV14) do OpTableV100[#OpTableV100 + 1] = op end
 OpTableV100[#OpTableV100 + 1] = NewOpcode("NEWCLASS", "iABC", 0xCE, true)
+OpTableV100[#OpTableV100 + 1] = NewOpcode("CONSTRUCT", "iABC", 0xB1, true)
+OpTableV100[#OpTableV100 + 1] = NewOpcode("FINCONSTRUCT", "iABC", 0x94)
+OpTableV100[#OpTableV100 + 1] = NewOpcode("GETPRIVATEFIELD", "iABC", 0x77, true)
+OpTableV100[#OpTableV100 + 1] = NewOpcode("SETPRIVATEFIELD", "iABC", 0x5A, true)
 
 local OpInfoMaps = {}
 local OpTableVersionMap = {
@@ -450,6 +454,328 @@ local OpTableVersionMap = {
 	[4] = OpTableV4,
 	[3] = OpTableV3,
 }
+
+-- ============================================================================
+-- AUTO-UPDATE OF BYTECODE TABLES + AUTOMATIC HANDLERS (pure Luau)
+-- Downloads Luau's Common/include/Luau/Bytecode.h, parses it as TEXT (nothing
+-- fetched is ever executed), and merges what it finds into the tables above:
+--   * new opcodes   (byte = enum index * 227 mod 256, AUX flag, operand layout)
+--   * new bytecode versions (up to LBC_VERSION_MAX)
+--   * new builtin function ids
+--   * a documentation entry per opcode, used to auto-generate disassembly
+--     handlers for opcodes this file has no hand-written handler for.
+-- Add-only: existing opcodes/builtins are never overwritten. If the header
+-- disagrees with an existing opcode byte, the whole update is rejected.
+-- Any failure => the built-in tables are used unchanged (works offline).
+-- Configure BEFORE loading:  getgenv().NEX_BytecodeUpdate = {
+--   Enabled = true, Ref = "master" (or a Luau tag like "0.748"), Url = "...",
+--   Source = "<Bytecode.h text>", ExpectedSha256 = "...", Quiet = false }
+-- Result: Disassembler.BytecodeUpdate = { Source, Applied, VersionMax,
+--   AddedOpcodes, AddedBuiltins, Warnings, Docs, Error,
+--   Drift = { Ok, NewOpcodes, MissingDisassemblyHandlers, MissingLifterHandlers,
+--     ChangedOpcodeDocs, AuxFlagMismatch, UnknownConstantTypes, VersionsBeyondLoader, StaleBuiltins } }
+-- ============================================================================
+local BytecodeUpdateStatus = { Source = "builtin", Applied = false, Docs = {}, AddedOpcodes = {}, Warnings = {}, HandWritten = {}, Fingerprints = {} }
+do
+	local OPCODE_MULT = 227
+	local OriginalVersionMax = LbcVersionMax
+	local MAX_BYTES = 524288
+	local BUILTIN_NAMESPACES = { math = true, bit32 = true, string = true, table = true, buffer = true, vector = true, integer = true }
+	local KNOWN_CONSTANT_MAX_ID = LbcConstantVectorDouble -- highest constant tag id the loader can decode
+
+	local Cfg
+	if type(getgenv) == "function" then
+		local ok, env = pcall(getgenv)
+		if ok and type(env) == "table" then Cfg = env.NEX_BytecodeUpdate end
+	end
+	if type(Cfg) ~= "table" then Cfg = {} end
+
+	BytecodeUpdateStatus.Quiet = Cfg.Quiet and true or false
+	BytecodeUpdateStatus.LoaderVersionMax = OriginalVersionMax
+
+	local function Log(msg)
+		if Cfg.Quiet then return end
+		pcall(warn or print, "[Decompiler] " .. msg)
+	end
+
+	local function Fetch(url)
+		local attempts = {
+			function() return game:HttpGet(url) end,
+			function() local r = request({ Url = url, Method = "GET" }); return r and r.StatusCode == 200 and r.Body end,
+			function() local r = http_request({ Url = url, Method = "GET" }); return r and r.StatusCode == 200 and r.Body end,
+			function() return game:GetService("HttpService"):GetAsync(url) end,
+		}
+		for _, attempt in ipairs(attempts) do
+			local ok, body = pcall(attempt)
+			if ok and type(body) == "string" and #body > 0 then return body end
+		end
+		return nil
+	end
+
+	local function Lines(text)
+		local out = {}
+		for line in (text .. "\n"):gmatch("(.-)\r?\n") do out[#out + 1] = line end
+		return out
+	end
+
+	-- ---- header parser ------------------------------------------------------
+	local function InferType(f)
+		if f.E then return "isAx" end
+		if f.D then return f.A and "iAsBx" or "isBx" end
+		local key = (f.A and "A" or "") .. (f.B and "B" or "") .. (f.C and "C" or "")
+		if key == "A" then return "iA" elseif key == "AB" then return "iAB" elseif key == "AC" then return "iAC" end
+		return key ~= "" and "iABC" or "none"
+	end
+
+	local function ParseOpcodes(body)
+		local ops, block, lastComment = {}, nil, false
+		for _, line in ipairs(Lines(body)) do
+			local s = line:match("^%s*(.-)%s*$")
+			if s:sub(1, 2) == "//" then
+				if not lastComment or not block then block = { aux = false, fields = {} } end
+				lastComment = true
+				if s:find("^//%s*AUX%f[%W]") or s:find("^//%s*NOTE:.*%f[%w]AUX%f[%W]") then block.aux = true end
+				local label, rest = s:match("^//%s*([%u%d_, ]+):%s*(.*)$")
+				if label then
+					if label == "AUX" then
+						block.fields.AUX = block.fields.AUX or rest
+					elseif label:find("^[ABCDE]$") then
+						block.fields[label] = rest
+					elseif label ~= "NOTE" and not block.desc then
+						block.desc = rest
+					end
+				end
+			else
+				lastComment = false
+				local name = s:match("^LOP_([%u%d_]+)")
+				if name then ops[#ops + 1] = { name = name, block = block or { aux = false, fields = {} } } end
+			end
+		end
+		return ops
+	end
+
+	local function BuiltinName(n)
+		if n == "NONE" then return "none" end
+		if n == "SELECT_VARARG" then return "select" end
+		local head, rest = n:match("^([%u%d]+)_(.+)$")
+		if head and BUILTIN_NAMESPACES[head:lower()] then return head:lower() .. "." .. rest:lower() end
+		return n:lower()
+	end
+
+	local function ParseHeader(text)
+		local _, oe = text:find("enum%s+LuauOpcode%s*{")
+		if not oe then return nil, "enum LuauOpcode not found" end
+		local oend = text:find("LOP__COUNT", oe, true)
+		if not oend then return nil, "LOP__COUNT not found" end
+		local rawOps = ParseOpcodes(text:sub(oe + 1, oend - 1))
+
+		local function Num(name) return tonumber(text:match("%f[%w_]" .. name .. "%s*=%s*(%d+)")) end
+
+		local since = {}
+		for ver, rest in text:gmatch("//%s*Version%s+(%d+):%s*([^\n]*)") do
+			if rest:find("Adds", 1, true) then
+				for tok in rest:gmatch("%f[%w_](%u[%u%d_]+)%f[^%w_]") do
+					since[tok] = since[tok] or tonumber(ver)
+				end
+			end
+		end
+
+		local opcodes = {}
+		for i, r in ipairs(rawOps) do
+			local f = r.block.fields
+			opcodes[i] = {
+				Name = r.name, Number = ((i - 1) * OPCODE_MULT) % 256, Type = InferType(f),
+				Aux = r.block.aux and true or false, Since = since[r.name] or 3,
+				Desc = r.block.desc or "", Fields = f,
+			}
+		end
+
+		local builtins = {}
+		local _, be = text:find("enum%s+LuauBuiltinFunction%s*{")
+		if be then
+			local bend = text:find("};", be, true) or #text
+			local id = 0
+			for _, line in ipairs(Lines(text:sub(be + 1, bend))) do
+				local n = line:match("^%s*LBF_([%u%d_]+)")
+				if n then
+					local explicit = line:match("=%s*(%d+)")
+					if explicit then id = tonumber(explicit) end
+					builtins[id] = BuiltinName(n)
+					id = id + 1
+				end
+			end
+		end
+
+		local unknownConstants = {}
+		local cs = text:find("LBC_CONSTANT_NIL", 1, true)
+		local ce = cs and text:find("LBC_CONSTANT__COUNT", cs, true)
+		if cs and ce then
+			local id = 0
+			for n in text:sub(cs, ce - 1):gmatch("LBC_CONSTANT_([%u%d_]+)") do
+				if id > KNOWN_CONSTANT_MAX_ID then unknownConstants[#unknownConstants + 1] = n .. "=" .. id end
+				id = id + 1
+			end
+		end
+
+		return {
+			VersionMin = Num("LBC_VERSION_MIN"), VersionMax = Num("LBC_VERSION_MAX"),
+			Opcodes = opcodes, Builtins = builtins, UnknownConstants = unknownConstants,
+		}
+	end
+
+	-- ---- validation + merge -------------------------------------------------
+	local function IsInt(n, lo, hi)
+		return type(n) == "number" and n == math.floor(n) and n >= lo and n <= hi
+	end
+
+	local function Validate(d)
+		if not IsInt(d.VersionMax, 3, 126) then return false, "could not read LBC_VERSION_MAX" end
+		if #d.Opcodes < 50 or #d.Opcodes > 256 then return false, "implausible opcode count " .. #d.Opcodes end
+		local seenName, seenNum = {}, {}
+		for _, op in ipairs(d.Opcodes) do
+			if seenName[op.Name] or seenNum[op.Number] then return false, "duplicate opcode " .. op.Name end
+			seenName[op.Name], seenNum[op.Number] = true, true
+		end
+		return true
+	end
+
+	local function Fingerprint(doc)
+		local parts = { doc.Desc or "" }
+		for _, l in ipairs({ "A", "B", "C", "D", "E", "AUX" }) do
+			parts[#parts + 1] = l .. "=" .. ((doc.Fields and doc.Fields[l]) or "")
+		end
+		local text = (table.concat(parts, "|"):gsub("%s+", " "))
+		local h = 5381
+		for k = 1, #text do h = (h * 131 + text:byte(k)) % 4294967296 end
+		return h
+	end
+
+	local function CopyList(t)
+		local c = table_create(#t + 8)
+		for i = 1, #t do c[i] = t[i] end
+		return c
+	end
+
+	local function Apply(d)
+		local known, usedNumbers = {}, {}
+		for _, op in ipairs(OpTableV100) do known[op.Name] = op; usedNumbers[op.Number] = op.Name end
+		for _, op in ipairs(d.Opcodes) do
+			local k = known[op.Name]
+			if k and k.Number ~= op.Number then
+				return false, "opcode " .. op.Name .. " has a different byte value (header is for a different opcode layout)"
+			end
+		end
+		local auxMismatch = {}
+		for _, op in ipairs(d.Opcodes) do
+			local k = known[op.Name]
+			if k and (k.Aux and true or false) ~= op.Aux then auxMismatch[#auxMismatch + 1] = op.Name end
+		end
+		local added = {}
+		for _, op in ipairs(d.Opcodes) do
+			if not known[op.Name] then
+				if usedNumbers[op.Number] then return false, "new opcode " .. op.Name .. " collides with " .. usedNumbers[op.Number] end
+				usedNumbers[op.Number] = op.Name
+				added[#added + 1] = op
+			end
+		end
+
+		-- un-alias existing tables (several versions share one list) and add new versions
+		local copies, oldMax = {}, 0
+		for v, t in pairs(OpTableVersionMap) do
+			copies[v] = CopyList(t)
+			if v < 100 and v > oldMax then oldMax = v end
+		end
+		for v = oldMax + 1, d.VersionMax do copies[v] = CopyList(copies[v - 1]) end
+		for v, t in pairs(copies) do
+			for _, op in ipairs(added) do
+				if v >= op.Since and (op.Since < 100 or v >= 100) then
+					t[#t + 1] = NewOpcode(op.Name, op.Type, op.Number, op.Aux)
+				end
+			end
+		end
+		for v, t in pairs(copies) do OpTableVersionMap[v] = t end
+		if d.VersionMax > LbcVersionMax then LbcVersionMax = d.VersionMax end
+
+		local stale = {}
+		for id, name in pairs(BuiltInFunctionsMap) do
+			if d.Builtins[id] == nil then stale[#stale + 1] = id end
+		end
+		table.sort(stale)
+		for k, id in ipairs(stale) do stale[k] = id .. ":" .. tostring(BuiltInFunctionsMap[id]) end
+		local nb = 0
+		for id, name in pairs(d.Builtins) do
+			if BuiltInFunctionsMap[id] == nil then BuiltInFunctionsMap[id] = name; nb = nb + 1 end
+		end
+
+		local names, docs, fps = {}, {}, {}
+		for i, op in ipairs(added) do names[i] = op.Name end
+		for _, op in ipairs(d.Opcodes) do
+			docs[op.Name] = { Desc = op.Desc, Fields = op.Fields, Aux = op.Aux }
+			fps[op.Name] = Fingerprint(op)
+		end
+		local warnings = {}
+		if #d.UnknownConstants > 0 then
+			warnings[#warnings + 1] = "new constant types need manual support: " .. table.concat(d.UnknownConstants, ", ")
+		end
+		return true, { AddedOpcodes = names, AddedBuiltins = nb, Docs = docs, Warnings = warnings, Fingerprints = fps,
+			AuxMismatch = auxMismatch, StaleBuiltins = stale, UnknownConstants = d.UnknownConstants, HeaderVersionMax = d.VersionMax }
+	end
+
+	local function TryText(text, label)
+		if type(text) ~= "string" then return false, "no data" end
+		if #text > MAX_BYTES then return false, "header too large" end
+		if Cfg.ExpectedSha256 then
+			local hashfn = type(crypt) == "table" and crypt.hash
+			if type(hashfn) ~= "function" then return false, "ExpectedSha256 set but no crypt.hash available" end
+			local ok, h = pcall(hashfn, text, "sha256")
+			if not ok or tostring(h):lower() ~= tostring(Cfg.ExpectedSha256):lower() then return false, "hash mismatch" end
+		end
+		local data, perr = ParseHeader(text)
+		if not data then return false, "parse: " .. tostring(perr) end
+		local valid, vwhy = Validate(data)
+		if not valid then return false, "invalid (" .. vwhy .. ")" end
+		local applied, info = Apply(data)
+		if not applied then return false, info end
+		info.Source, info.Applied, info.VersionMax = label, true, LbcVersionMax
+		return true, info
+	end
+
+	local function Run()
+		if Cfg.Enabled == false then BytecodeUpdateStatus.Source = "disabled"; return end
+		local candidates = {}
+		if type(Cfg.Source) == "string" then
+			candidates[1] = { Cfg.Source, "inline" }
+		else
+			local url = Cfg.Url or ("https://raw.githubusercontent.com/luau-lang/luau/" .. tostring(Cfg.Ref or "master") .. "/Common/include/Luau/Bytecode.h")
+			candidates[1] = { Fetch(url), "remote" }
+			local cacheFile = "NEX_Bytecode.h.cache"
+			if type(isfile) == "function" and type(readfile) == "function" then
+				local ok, cached = pcall(function() return isfile(cacheFile) and readfile(cacheFile) end)
+				if ok and cached then candidates[2] = { cached, "cache" } end
+			end
+		end
+		local lastErr
+		for _, c in ipairs(candidates) do
+			if c[1] then
+				local ok, info = TryText(c[1], c[2])
+				if ok then
+					for k, v in pairs(info) do BytecodeUpdateStatus[k] = v end
+					if c[2] == "remote" and type(writefile) == "function" then pcall(writefile, "NEX_Bytecode.h.cache", c[1]) end
+					Log(string.format("bytecode tables updated from %s: max version %d, +%d opcodes, +%d builtins",
+						c[2], LbcVersionMax, #info.AddedOpcodes, info.AddedBuiltins))
+					for _, w in ipairs(info.Warnings) do Log("warning: " .. w) end
+					return
+				end
+				lastErr = c[2] .. ": " .. tostring(info)
+			end
+		end
+		BytecodeUpdateStatus.Error = lastErr or "no update source reachable"
+		if lastErr then Log("update skipped, using built-in tables (" .. lastErr .. ")") end
+	end
+
+	local ok, err = pcall(Run)
+	if not ok then BytecodeUpdateStatus.Error = tostring(err) end
+end
 
 for Version, OpTable in pairs(OpTableVersionMap) do
 	local Map = {}
@@ -512,6 +838,15 @@ do
 	Handlers.NOP = function(I) return "", "-- do nothing (no-op / NOP)" end
 
 	Handlers.BREAK = function(I) return "", "-- break" end
+
+	Handlers.COVERAGE = function(Instruction)
+		local E = Instruction.SAx or 0
+		return string_format("%d", E), string_format("-- coverage counter: this instruction has executed %d time(s)", E)
+	end
+
+	Handlers.NATIVECALL = function(I)
+		return "", "-- start executing this function in native code (runtime pseudo-instruction)"
+	end
 
 	Handlers.PREPVARARGS = function(Instruction)
 		local A = Instruction.A
@@ -752,12 +1087,14 @@ do
 	end
 
 	Handlers.NEWCLASSMEMBER = function(Instruction)
-		local A = Instruction.A
-		local C = Instruction.C
+		local A, B, C = Instruction.A, Instruction.B, Instruction.C
 		local Aux = Instruction.Aux or 0
-		local K = Instruction.KTable[Aux + 1]
-		return string_format("%d, %d, %d [%d]", A, Instruction.B, C, Aux),
-			string_format("var%d[%s] = class member", A, KToStr(K))
+		local Operands = string_format("%d, %d, %d [%d]", A, B, C, Aux)
+		if bit32_band(B, 1) == 1 then
+			-- private method: AUX is the private method index, not a constant index
+			return Operands, string_format("var%d._pmethod%d = var%d -- private class method", A, bit32_band(Aux, 0xFF), C)
+		end
+		return Operands, string_format("var%d[%s] = var%d -- public class member", A, KToStr(Instruction.KTable[Aux + 1]), C)
 	end
 
 	Handlers.CALLFB = function(Instruction)
@@ -792,6 +1129,39 @@ do
 		local K = Instruction.KTable[Aux + 1]
 		return string_format("%d, %d, %d [%d]", A, B, C, Aux),
 			string_format("var%d = class(%s)", A, KToStr(K))
+	end
+
+	Handlers.CONSTRUCT = function(Instruction)
+		local A, B, C = Instruction.A, Instruction.B, Instruction.C
+		local Aux = Instruction.Aux or 0
+		return string_format("%d, %d, %d [%d]", A, B, C, Aux),
+			string_format("var%d = {...} -- template from feedback slot %d; builds an instance if var%d is a class", A, Aux, B)
+	end
+
+	Handlers.FINCONSTRUCT = function(Instruction)
+		local A, C = Instruction.A, Instruction.C
+		local CodeIndex = Instruction.CodeIndex
+		return string_format("%d, %d", A, C),
+			string_format("if var%d is an object then (finish the CALL at [%d] and goto [%d]) end", A, CodeIndex + 1 + C, CodeIndex + 2 + C)
+	end
+
+	Handlers.GETPRIVATEFIELD = function(Instruction)
+		local A, B, C = Instruction.A, Instruction.B, Instruction.C
+		local Aux = Instruction.Aux or 0
+		local Index = bit32_band(Aux, 0xFF)
+		local IsStatic = bit32_band(bit32.rshift(Aux, 8), 1) == 1
+		local IsNamecall = bit32_band(bit32.rshift(Aux, 9), 1) == 1
+		local Name = (IsStatic and "_pmethod" or "_pfield") .. Index
+		local Comment = string_format("var%d = var%d.%s -- private %s (class checked via upvalue %d)", A, B, Name, IsStatic and "static member" or "field", C)
+		if IsNamecall then Comment = Comment .. string_format("; var%d = var%d", A + 1, B) end
+		return string_format("%d, %d, %d [%d]", A, B, C, Aux), Comment
+	end
+
+	Handlers.SETPRIVATEFIELD = function(Instruction)
+		local A, B, C = Instruction.A, Instruction.B, Instruction.C
+		local Aux = Instruction.Aux or 0
+		return string_format("%d, %d, %d [%d]", A, B, C, Aux),
+			string_format("var%d._pfield%d = var%d -- private field (class checked via upvalue %d)", B, bit32_band(Aux, 0xFF), A, C)
 	end
 
 	Handlers.CALL = function(Instruction)
@@ -1300,12 +1670,65 @@ do
 	OpcodeHandlerMaps[100] = Handlers
 	OpcodeHandlerMaps[3] = Handlers
 	OpcodeHandlerMaps[4] = Handlers
+
+	for HandlerName in pairs(Handlers) do BytecodeUpdateStatus.HandWritten[HandlerName] = true end
+
+	-- ===== automatic handlers for opcodes found by the bytecode updater =====
+	-- Built from the operand comments in Bytecode.h (A/B/C/D/E/AUX descriptions).
+	local function MakeGenericHandler(name, doc)
+		local fields = doc.Fields or {}
+		local desc = doc.Desc or ""
+		local ORDER = { "A", "B", "C", "D", "E", "AUX" }
+		return function(I)
+			local operands, notes = {}, {}
+			for _, letter in ipairs(ORDER) do
+				local d = fields[letter]
+				if d ~= nil and (letter ~= "AUX" or I.Aux ~= nil) then
+					local v
+					if letter == "A" then v = I.A
+					elseif letter == "B" then v = I.B
+					elseif letter == "C" then v = I.C
+					elseif letter == "D" then v = I.SBx
+					elseif letter == "E" then
+						local e = I.SAx or 0
+						v = e >= 0x800000 and e - 0x1000000 or e
+					else v = I.Aux end
+					local isNum = type(v) == "number"
+					operands[#operands + 1] = (letter == "AUX" and isNum) and string_format("[0x%X]", v) or tostring(v)
+					local low = d:lower()
+					if isNum and low:find("jump offset", 1, true) then
+						notes[#notes + 1] = string_format("goto [%d]", (I.CodeIndex or 0) + 1 + v)
+					elseif isNum and low:find("constant table index", 1, true) then
+						local K = I.KTable and I.KTable[v + 1]
+						notes[#notes + 1] = K and string_format("%s = %s", letter, KToStr(K)) or string_format("%s = K[%d]", letter, v)
+					elseif isNum and low:find("register", 1, true) then
+						notes[#notes + 1] = string_format("%s = var%d", letter, v)
+					else
+						notes[#notes + 1] = string_format("%s = %s", letter, tostring(v))
+					end
+				end
+			end
+			local comment = "[auto] " .. (desc ~= "" and (desc .. " ") or (name .. " ")) .. "(" .. table_concat(notes, "; ") .. ")"
+			return table_concat(operands, ", "), comment
+		end
+	end
+
+	for _, name in ipairs(BytecodeUpdateStatus.AddedOpcodes) do
+		local doc = BytecodeUpdateStatus.Docs[name]
+		if Handlers[name] == nil and doc then Handlers[name] = MakeGenericHandler(name, doc) end
+	end
+
+	-- versions added by the bytecode auto-updater reuse the same handlers
+	for v in pairs(OpInfoMaps) do
+		if OpcodeHandlerMaps[v] == nil then OpcodeHandlerMaps[v] = Handlers end
+	end
 end
 
 local ReadProto
 local Deserialize
 
 local Disassembler = {}
+Disassembler.BytecodeUpdate = BytecodeUpdateStatus
 
 local function CreateEmptyProto()
 	return {
@@ -1733,6 +2156,7 @@ do
 		"FORNPREP", "FORNLOOP", "FORGPREP", "FORGPREP_NEXT", "FORGPREP_INEXT", "FORGLOOP",
 		"FASTCALL", "FASTCALL1", "FASTCALL2", "FASTCALL2K", "FASTCALL3", "FASTPCALL",
 		"NOP", "BREAK", "COVERAGE", "PREPVARARGS", "CMPPROTO", "NATIVECALL",
+		"NEWCLASS", "NEWCLASSMEMBER", "CONSTRUCT", "FINCONSTRUCT", "GETPRIVATEFIELD", "SETPRIVATEFIELD",
 	}
 	for id = 1, #names do OPID[names[id]] = id end
 	OP_UNSUP = #names + 1
@@ -3307,7 +3731,7 @@ local OPS2 = {
 	["*="] = true, ["/="] = true, ["%="] = true, ["^="] = true, ["//"] = true, ["->"] = true, ["::"] = true,
 }
 
-function Lexer:lexRaw()
+function Lexer:lexRaw0()
 	local src = self.src
 	local p = self.pos
 	while true do
@@ -3338,6 +3762,7 @@ function Lexer:lexRaw()
 		end
 	end
 	local line = self.line
+	self.tokStart = p
 	local c = byte(src, p)
 	if not c then
 		self.pos = p
@@ -3432,6 +3857,12 @@ function Lexer:lexRaw()
 		return { t = s1, line = line, eline = line }
 	end
 	fail(line, "unexpected character '" .. s1 .. "'")
+end
+
+function Lexer:lexRaw()
+	local tok = self:lexRaw0()
+	tok.p0, tok.p1 = self.tokStart, self.pos
+	return tok
 end
 
 function Lexer:next()
@@ -3579,7 +4010,7 @@ function Parser:resolveName(tok)
 	if l then
 		return {
 			k = "Local", ["local"] = l, upvalue = l.functionDepth ~= #self.functionStack - 1,
-			line = tok.line, eline = tok.eline, name = tok.v,
+			line = tok.line, eline = tok.eline, name = tok.v, epos = tok.p1,
 		}
 	end
 	return { k = "Global", name = tok.v, line = tok.line, eline = tok.eline }
@@ -3597,7 +4028,9 @@ function Parser:parseStatements()
 	local body = {}
 	while not BLOCK_END[self.cur.t] do
 		local isLast = self.cur.t == "return"
+		local startTok = self.cur
 		local st = self:parseStat()
+		st.spos = startTok.p0
 		body[#body + 1] = st
 		self:accept(";")
 		if isLast then
@@ -3702,13 +4135,17 @@ function Parser:parseAttributedStat()
 	local start = self.cur
 	local native = self:parseAttributes()
 	if self.cur.t == "function" then
-		return self:parseFunctionStat(native, start)
+		local node = self:parseFunctionStat(native, start)
+		node.func.line = start.line
+		return node
 	elseif self.cur.t == "local" then
 		local lt = self:advance()
 		if self.cur.t ~= "function" then
 			fail(self.cur.line, "Expected 'function' after attributes on local")
 		end
-		return self:parseLocalFunction(lt, native)
+		local node = self:parseLocalFunction(lt, native)
+		node.func.line = start.line
+		return node
 	end
 	fail(self.cur.line, "Expected 'function' or 'local function' after attribute")
 end
@@ -3805,8 +4242,11 @@ function Parser:parseFor()
 		end
 		self:expect("do", "for loop")
 		local saved = self:saveLocals()
+		local fn = self:curFunction()
+		fn.loopDepth += 1
 		local var = self:pushLocal(n1.v, n1.line)
-		local body = self:parseLoopBody()
+		local body = self:parseBlock()
+		fn.loopDepth -= 1
 		self:restoreLocals(saved)
 		local e = self:expectMatch("end", "for", start.line)
 		return { k = "For", var = var, from = from, to = to, step = step, body = body, line = start.line, eline = e.eline }
@@ -3827,11 +4267,14 @@ function Parser:parseFor()
 	local values = self:parseExprList()
 	self:expect("do", "for loop")
 	local saved = self:saveLocals()
+	local fn = self:curFunction()
+	fn.loopDepth += 1
 	local vars = {}
 	for i, n in names do
 		vars[i] = self:pushLocal(n.v, n.line)
 	end
-	local body = self:parseLoopBody()
+	local body = self:parseBlock()
+	fn.loopDepth -= 1
 	self:restoreLocals(saved)
 	local e = self:expectMatch("end", "for", start.line)
 	return { k = "ForIn", vars = vars, values = values, body = body, line = start.line, eline = e.eline }
@@ -4005,13 +4448,16 @@ function Parser:parseSimpleExpr()
 		local ft = self:advance()
 		return self:parseFunctionBody(false, ft, nil, false)
 	elseif tt == "@" then
+		local attrTok = self.cur
 		local native = self:parseAttributes()
 		local ft = self.cur
 		if ft.t ~= "function" then
 			fail(ft.line, "Expected 'function' after attribute")
 		end
 		self:advance()
-		return self:parseFunctionBody(false, ft, nil, native)
+		local fnode = self:parseFunctionBody(false, ft, nil, native)
+		fnode.line = attrTok.line
+		return fnode
 	elseif tt == "if" then
 		return self:parseIfElseExpr()
 	elseif tt == "interpsimple" or tt == "interpbegin" then
@@ -4041,7 +4487,7 @@ end
 function Parser:parseInterp()
 	local t = self:advance()
 	if t.t == "interpsimple" then
-		return { k = "Interp", strings = { t.v }, expressions = {}, line = t.line, eline = t.eline }
+		return { k = "Str", value = t.v, line = t.line, eline = t.eline }
 	end
 	local strings, exprs = { t.v }, {}
 	while true do
@@ -4476,6 +4922,7 @@ function Builder:beginFunction(numparams, isvararg)
 		debugUpvals = {},
 		debugLine = 0,
 		hasLongJumps = false,
+		feedback = {},
 	}
 	return id
 end
@@ -4581,6 +5028,17 @@ function Builder:emitAux(aux)
 	local n = #c.insns + 1
 	c.insns[n] = aux % 4294967296
 	c.lines[n] = c.debugLine
+end
+
+function Builder:addCallTargetSlot(pc)
+	local c = self.current
+	c.feedback[#c.feedback + 1] = { pc = pc }
+	return #c.feedback - 1
+end
+
+function Builder:lastInstruction()
+	local c = self.current
+	return c.insns[#c.insns]
 end
 
 function Builder:undoEmit()
@@ -4749,6 +5207,9 @@ function Builder:expandJumps()
 		end
 	end
 	c.insns, c.lines = newins, newlines
+	for _, fb in c.feedback do
+		fb.pc = remap[fb.pc]
+	end
 	for _, dl in c.debugLocals do
 		if dl.startpc ~= dl.endpc then
 			dl.endpc = remap[dl.endpc - 1] + 1
@@ -4824,7 +5285,7 @@ local function writeLineInfo(lines)
 	return table.concat(out)
 end
 
-function Builder:endFunction(maxstack, numupvalues, flags)
+function Builder:endFunction(maxstack, numupvalues, flags, costBytes)
 	local c = self.current
 	local f = self.functions[c.id + 1]
 	local out = {}
@@ -4925,10 +5386,13 @@ function Builder:endFunction(maxstack, numupvalues, flags)
 		add("\0")
 	end
 	if version >= 11 then
-		add(varint(0))
+		add(varint(#c.feedback))
+		for _, fb in c.feedback do
+			add("\0" .. varint(fb.pc))
+		end
 	end
 	if version >= 12 and band(flags or 0, 8) ~= 0 then
-		add(varint(f.cost or 0))
+		add(costBytes or "\0")
 	end
 	local body = table.concat(out)
 	if version >= 12 then
@@ -4985,7 +5449,7 @@ local OP = {
   DUPTABLE=54, SETLIST=55, FORNPREP=56, FORNLOOP=57, FORGLOOP=58, FORGPREP_INEXT=59, FASTCALL3=60,
   FORGPREP_NEXT=61, NATIVECALL=62, GETVARARGS=63, DUPCLOSURE=64, PREPVARARGS=65, LOADKX=66, JUMPX=67,
   FASTCALL=68, COVERAGE=69, CAPTURE=70, SUBRK=71, DIVRK=72, FASTCALL1=73, FASTCALL2=74, FASTCALL2K=75,
-  FORGPREP=76, JUMPXEQKNIL=77, JUMPXEQKB=78, JUMPXEQKN=79, JUMPXEQKS=80, IDIV=81, IDIVK=82, FASTPCALL=89,
+  FORGPREP=76, JUMPXEQKNIL=77, JUMPXEQKB=78, JUMPXEQKN=79, JUMPXEQKS=80, IDIV=81, IDIVK=82, CALLFB=87, FASTPCALL=89,
 }
 local LBF = {
   ASSERT=1, MATH_ABS=2, MATH_ACOS=3, MATH_ASIN=4, MATH_ATAN2=5, MATH_ATAN=6, MATH_CEIL=7, MATH_COSH=8,
@@ -5167,6 +5631,15 @@ local function newCompiler(builder, options)
 	self.functions = {}
 	self.upvals = {}
 	self.localStack = {}
+	self.constantTables = {}
+	self.tableLocals = {}
+	self.tableKinds = {}
+	self.blockOwners = {}
+	self.localUses = {}
+	self.regCaptured = {}
+	self.activeLocals = 0
+	self.freeLocalRegs = {}
+	self.argCount = 0
 	self.regTop = 0
 	self.stackSize = 0
 	self.loops = {}
@@ -5192,9 +5665,26 @@ end
 
 function C:trackValues(node)
 	local k = node.k
-	if k == "LocalStat" then
+	if k == "Block" then
+		local owners = self.blockOwners
+		owners[#owners + 1] = node
+		for _, st in node.body do
+			self:trackValues(st)
+		end
+		owners[#owners] = nil
+		return
+	elseif k == "Local" then
+		local v = self:getVar(node["local"])
+		v.lastUsed = node
+		if node.upvalue then
+			v.nonLexicalUse = true
+		end
+		return
+	elseif k == "LocalStat" then
+		local owners = self.blockOwners
 		for i, var in node.vars do
 			self:getVar(var).init = node.values[i]
+			self:getVar(var).owner = owners[#owners]
 		end
 	elseif k == "If" or k == "IfElse" then
 		if node.conditionLocal then
@@ -5214,6 +5704,7 @@ function C:trackValues(node)
 		return
 	elseif k == "LocalFunction" then
 		self:getVar(node.name).init = node.func
+		self:getVar(node.name).owner = self.blockOwners[#self.blockOwners]
 	elseif k == "FunctionStat" then
 		self:assignVar(node.name)
 		self:trackValues(node.func)
@@ -5230,7 +5721,12 @@ end
 
 function C:assignVar(v)
 	if v.k == "Local" then
-		self:getVar(v["local"]).written = true
+		local var = self:getVar(v["local"])
+		var.written = true
+		var.lastUsed = v
+		if v.upvalue then
+			var.nonLexicalUse = true
+		end
 	elseif v.k == "Global" then
 		self.globals[v.name] = "Written"
 	else
@@ -5382,6 +5878,90 @@ local function foldBinary(op, la, ra)
 	return nil
 end
 
+-- Finds locals that hold a table literal that is never mutated or aliased ("constant tables")
+function C:buildTableConstantMap(root)
+	local escaped = {}
+	local function markEscaped(e)
+		while true do
+			local k = e.k
+			if k == "Local" then
+				escaped[e["local"]] = true
+				return
+			elseif k == "Group" or k == "Assert" then
+				e = e.expr
+			elseif k == "IfElse" then
+				markEscaped(e.trueExpr)
+				e = e.falseExpr
+			elseif k == "Binary" then
+				if e.op == "And" or e.op == "Or" then
+					markEscaped(e.left)
+					e = e.right
+				else
+					return
+				end
+			else
+				return
+			end
+		end
+	end
+	local function markEscapedTableIndex(e)
+		if e.k == "IndexName" or e.k == "IndexExpr" then
+			markEscaped(e.expr)
+		end
+	end
+	local NOESCAPE = { CompareLt = true, CompareLe = true, CompareGt = true, CompareGe = true, CompareEq = true, CompareNe = true, And = true, Or = true }
+	local function markEscapedBinaryOp(lhs, rhs, op)
+		if NOESCAPE[op] then
+			return
+		end
+		markEscaped(lhs)
+		markEscaped(rhs)
+	end
+	local function walk(node)
+		local k = node.k
+		if k == "Call" then
+			for _, a in node.args do markEscaped(a) end
+			if node.self then markEscapedTableIndex(node.func) end
+		elseif k == "Table" then
+			for _, item in node.items do
+				if item.key then markEscaped(item.key) end
+				markEscaped(item.value)
+			end
+		elseif k == "Binary" then
+			markEscapedBinaryOp(node.left, node.right, node.op)
+		elseif k == "IndexExpr" then
+			markEscaped(node.index)
+		elseif k == "LocalStat" then
+			for i = 1, math.min(#node.values, #node.vars) do markEscaped(node.values[i]) end
+		elseif k == "Assign" then
+			for _, v in node.values do markEscaped(v) end
+			for _, l in node.vars do markEscapedTableIndex(l) end
+		elseif k == "CompoundAssign" then
+			markEscapedTableIndex(node.var)
+			markEscapedBinaryOp(node.var, node.value, node.op)
+		elseif k == "FunctionStat" then
+			markEscapedTableIndex(node.name)
+		elseif k == "ForIn" then
+			for _, v in node.values do markEscaped(v) end
+		elseif k == "Return" then
+			for _, e in node.list do markEscaped(e) end
+		end
+		forEachChild(node, walk)
+	end
+	walk(root)
+	for l, var in self.variables do
+		if not var.written and var.init and not escaped[l] then
+			local init = var.init
+			while init.k == "Group" or init.k == "Assert" do
+				init = init.expr
+			end
+			if init.k == "Table" then
+				self.tableKinds[l] = true
+			end
+		end
+	end
+end
+
 function C:analyze(node)
 	local k = node.k
 	local result
@@ -5398,14 +5978,14 @@ function C:analyze(node)
 	elseif k == "Str" then
 		result = { t = "string", v = node.value }
 	elseif k == "Local" then
-		result = self.locstants[node["local"]]
+		result = self.locstants[node["local"]] or self.tableLocals[node["local"]]
 	elseif k == "Call" then
 		self:analyze(node.func)
 		local argc = {}
 		local allKnown = true
 		for i, a in node.args do
 			argc[i] = self:analyze(a)
-			if not argc[i] then
+			if not argc[i] or argc[i].t == "table" then
 				allKnown = false
 			end
 		end
@@ -5413,25 +5993,43 @@ function C:analyze(node)
 			result = self:foldBuiltinCall(node, argc)
 		end
 	elseif k == "IndexName" then
-		self:analyze(node.expr)
+		local base = self:analyze(node.expr)
+		if base and base.t == "table" then
+			result = self.constantTables[base.v][node.index]
+		end
 		if self.opt >= 2 and node.expr.k == "Global" and node.expr.name == "math" and self:globalState("math") == "Default" then
-			if node.index == "pi" then
-				result = { t = "number", v = math.pi }
-			elseif node.index == "huge" then
-				result = { t = "number", v = math.huge }
+			local MATH_CONSTANTS = { pi = math.pi, huge = math.huge, e = 2.718281828459045, phi = 1.618033988749895, sqrt2 = 1.4142135623730951, tau = 6.283185307179586 }
+			if MATH_CONSTANTS[node.index] then
+				result = { t = "number", v = MATH_CONSTANTS[node.index] }
 			end
 		end
 	elseif k == "IndexExpr" then
-		self:analyze(node.expr)
-		self:analyze(node.index)
+		local base = self:analyze(node.expr)
+		local idx = self:analyze(node.index)
+		if base and base.t == "table" and idx and idx.t == "string" and #idx.v ~= 0 then
+			result = self.constantTables[base.v][idx.v]
+		end
 	elseif k == "Function" then
 		self:foldStat(node.body)
 	elseif k == "Table" then
+		-- a table whose items are all constant string-keyed values is itself a (table) constant
+		local props, count = {}, 0
 		for _, item in node.items do
+			local value = self:analyze(item.value)
 			if item.key then
-				self:analyze(item.key)
+				local key = self:analyze(item.key)
+				if key and key.t == "string" and value and value.t ~= "table" and #key.v ~= 0 then
+					if props[key.v] == nil then
+						count += 1
+					end
+					props[key.v] = value
+				end
 			end
-			self:analyze(item.value)
+		end
+		if count == #node.items then
+			local tables = self.constantTables
+			tables[#tables + 1] = props
+			result = { t = "table", v = #tables }
 		end
 	elseif k == "Unary" then
 		local arg = self:analyze(node.expr)
@@ -5479,6 +6077,9 @@ function C:analyze(node)
 			end
 		end
 	end
+	if result and result.t == "table" then
+		return result
+	end
 	local old = self.constants[node]
 	if old ~= result then
 		local log = self.changeLog
@@ -5503,13 +6104,35 @@ function C:recordLocalConstant(var, c)
 	end
 end
 
+function C:recordTableLocal(var, c)
+	local v = self:getVar(var)
+	if not v.written then
+		local log = self.changeLog
+		if log then
+			log[#log + 1] = { v, "constant", v.constant }
+			log[#log + 1] = { self.tableLocals, var, self.tableLocals[var] }
+		end
+		v.constant = false
+		self.tableLocals[var] = c
+	end
+end
+
 function C:foldStat(node)
 	local k = node.k
 	if k == "LocalStat" then
 		for i, var in node.vars do
 			local value = node.values[i]
 			if value then
-				self:recordLocalConstant(var, self:analyze(value))
+				local c = self:analyze(value)
+				if c and c.t == "table" then
+					if self.tableKinds[var] then
+						self:recordTableLocal(var, c)
+					else
+						self:recordLocalConstant(var, nil)
+					end
+				else
+					self:recordLocalConstant(var, c)
+				end
 			end
 		end
 		local nv, nvars = #node.values, #node.vars
@@ -5629,141 +6252,280 @@ end
 
 local FOLD = {}
 do
+	-- Exact port of Compiler/src/BuiltinFolding.cpp: arity and range checks must match the real
+	-- compiler, otherwise calls fold that the real compiler leaves as runtime fast calls.
+	local kRadDeg = math.pi / 180.0
+	local function trunc(v)
+		return v >= 0 and math.floor(v) or math.ceil(v)
+	end
+	local function b32(v) -- uint32_t(int64_t(v))
+		if v ~= v then
+			return 0
+		end
+		return trunc(v) % 4294967296
+	end
+	local function toint(v) -- C++ int(v)
+		if v ~= v then
+			return 0
+		end
+		local t = trunc(v)
+		return ((t + 2147483648) % 4294967296) - 2147483648
+	end
+	local function num(c) return c.t == "number" end
+	local function cnum(v) return { t = "number", v = v } end
+	local function cbool(v) return { t = "boolean", v = v } end
+	local function cstr(v) return { t = "string", v = v } end
 	local function reg(name, f)
-		local id = BUILTIN_IDS[name]
+		local id = LBF[name]
 		if id then
 			FOLD[id] = f
 		end
 	end
-	local function numeric(f)
-		return function(args)
-			local vals = {}
-			for i, a in args do
-				if a.t ~= "number" then
+	local function unary(name, f)
+		reg(name, function(a)
+			if #a == 1 and num(a[1]) then
+				return cnum(f(a[1].v))
+			end
+		end)
+	end
+	local function binary(name, f)
+		reg(name, function(a)
+			if #a == 2 and num(a[1]) and num(a[2]) then
+				return cnum(f(a[1].v, a[2].v))
+			end
+		end)
+	end
+	unary("MATH_ABS", math.abs)
+	unary("MATH_ACOS", math.acos)
+	unary("MATH_ASIN", math.asin)
+	binary("MATH_ATAN2", math.atan2)
+	unary("MATH_ATAN", math.atan)
+	unary("MATH_CEIL", math.ceil)
+	unary("MATH_COSH", math.cosh)
+	unary("MATH_COS", math.cos)
+	unary("MATH_DEG", function(x) return x / kRadDeg end)
+	unary("MATH_EXP", math.exp)
+	unary("MATH_FLOOR", math.floor)
+	binary("MATH_FMOD", math.fmod)
+	binary("MATH_LDEXP", function(x, e) return math.ldexp(x, toint(e)) end)
+	unary("MATH_LOG10", math.log10)
+	reg("MATH_LOG", function(a)
+		if #a == 1 and num(a[1]) then
+			return cnum(math.log(a[1].v))
+		elseif #a == 2 and num(a[1]) and num(a[2]) then
+			local x, base = a[1].v, a[2].v
+			if base == 2.0 then
+				return cnum(math.log(x, 2))
+			elseif base == 10.0 then
+				return cnum(math.log10(x))
+			end
+			return cnum(math.log(x) / math.log(base))
+		end
+	end)
+	reg("MATH_MAX", function(a)
+		if #a >= 1 and num(a[1]) then
+			local r = a[1].v
+			for i = 2, #a do
+				if not num(a[i]) then
 					return nil
 				end
-				vals[i] = a.v
+				local x = a[i].v
+				r = (x > r) and x or r
 			end
-			local ok, r = pcall(f, table.unpack(vals))
-			if ok and type(r) == "number" then
-				return { t = "number", v = r }
-			end
-			return nil
+			return cnum(r)
 		end
-	end
-	local function boolean(f)
-		return function(args)
-			local vals = {}
-			for i, a in args do
-				if a.t ~= "number" then
+	end)
+	reg("MATH_MIN", function(a)
+		if #a >= 1 and num(a[1]) then
+			local r = a[1].v
+			for i = 2, #a do
+				if not num(a[i]) then
 					return nil
 				end
-				vals[i] = a.v
+				local x = a[i].v
+				r = (x < r) and x or r
 			end
-			local ok, r = pcall(f, table.unpack(vals))
-			if ok and type(r) == "boolean" then
-				return { t = "boolean", v = r }
+			return cnum(r)
+		end
+	end)
+	binary("MATH_POW", function(x, y) return x ^ y end)
+	unary("MATH_RAD", function(x) return x * kRadDeg end)
+	unary("MATH_SINH", math.sinh)
+	unary("MATH_SIN", math.sin)
+	unary("MATH_SQRT", math.sqrt)
+	unary("MATH_TANH", math.tanh)
+	unary("MATH_TAN", math.tan)
+
+	-- bit32
+	local function shiftOp(name, f)
+		reg(name, function(a)
+			if #a == 2 and num(a[1]) and num(a[2]) then
+				local u, s = b32(a[1].v), toint(a[2].v)
+				if s >= 0 and s < 32 then
+					return cnum(f(u, s))
+				end
 			end
-			return nil
+		end)
+	end
+	shiftOp("BIT32_ARSHIFT", function(u, s) return bit32.arshift(u, s) end)
+	shiftOp("BIT32_LSHIFT", function(u, s) return bit32.lshift(u, s) end)
+	shiftOp("BIT32_RSHIFT", function(u, s) return bit32.rshift(u, s) end)
+	local function variadicBit(name, op, asBool)
+		reg(name, function(a)
+			if #a >= 1 and num(a[1]) then
+				local r = b32(a[1].v)
+				for i = 2, #a do
+					if not num(a[i]) then
+						return nil
+					end
+					r = op(r, b32(a[i].v))
+				end
+				if asBool then
+					return cbool(r ~= 0)
+				end
+				return cnum(r)
+			end
+		end)
+	end
+	variadicBit("BIT32_BAND", bit32.band)
+	variadicBit("BIT32_BOR", bit32.bor)
+	variadicBit("BIT32_BXOR", bit32.bxor)
+	variadicBit("BIT32_BTEST", bit32.band, true)
+	reg("BIT32_BNOT", function(a)
+		if #a == 1 and num(a[1]) then
+			return cnum(bit32.bnot(b32(a[1].v)))
+		end
+	end)
+	reg("BIT32_EXTRACT", function(a)
+		if #a >= 2 and num(a[1]) and num(a[2]) and (#a == 2 or num(a[3])) then
+			local u, f = b32(a[1].v), toint(a[2].v)
+			local w = #a == 2 and 1 or toint(a[3].v)
+			if f >= 0 and w > 0 and f + w <= 32 then
+				local m = bit32.bnot(bit32.lshift(0xfffffffe, w - 1))
+				return cnum(bit32.band(bit32.rshift(u, f), m))
+			end
+		end
+	end)
+	reg("BIT32_LROTATE", function(a)
+		if #a == 2 and num(a[1]) and num(a[2]) then
+			local u, s = b32(a[1].v), toint(a[2].v)
+			return cnum(bit32.bor(bit32.lshift(u, s % 32), bit32.rshift(u, (32 - s) % 32)))
+		end
+	end)
+	reg("BIT32_RROTATE", function(a)
+		if #a == 2 and num(a[1]) and num(a[2]) then
+			local u, s = b32(a[1].v), toint(a[2].v)
+			return cnum(bit32.bor(bit32.rshift(u, s % 32), bit32.lshift(u, (32 - s) % 32)))
+		end
+	end)
+	reg("BIT32_REPLACE", function(a)
+		if #a >= 3 and num(a[1]) and num(a[2]) and num(a[3]) and (#a == 3 or num(a[4])) then
+			local n, v, f = b32(a[1].v), b32(a[2].v), toint(a[3].v)
+			local w = #a == 3 and 1 or toint(a[4].v)
+			if f >= 0 and w > 0 and f + w <= 32 then
+				local m = bit32.bnot(bit32.lshift(0xfffffffe, w - 1))
+				return cnum(bit32.bor(bit32.band(n, bit32.bnot(bit32.lshift(m, f))), bit32.lshift(bit32.band(v, m), f)))
+			end
+		end
+	end)
+
+	local function typeName(a)
+		if #a == 1 then
+			return cstr(a[1].t)
 		end
 	end
-	for _, n in { "abs", "acos", "asin", "atan2", "atan", "ceil", "cosh", "cos", "deg", "exp", "floor", "fmod", "ldexp", "log10", "log", "max", "min", "pow", "rad", "sinh", "sin", "sqrt", "tanh", "tan" } do
-		if math[n] then
-			reg("math." .. n, numeric(math[n]))
+	reg("TYPE", typeName)
+	reg("TYPEOF", typeName)
+
+	reg("STRING_BYTE", function(a)
+		if #a == 1 and a[1].t == "string" then
+			if #a[1].v > 0 then
+				return cnum(string.byte(a[1].v, 1))
+			end
+		elseif #a == 2 and a[1].t == "string" and num(a[2]) then
+			local i = toint(a[2].v)
+			if i > 0 and i <= #a[1].v then
+				return cnum(string.byte(a[1].v, i))
+			end
 		end
-	end
-	reg("math.clamp", numeric(function(x, lo, hi)
-		if lo > hi then
-			error("invalid clamp")
+	end)
+	reg("STRING_CHAR", function(a)
+		if #a < 128 then
+			local out = table.create(#a)
+			for i, c in a do
+				if not num(c) then
+					return nil
+				end
+				local ch = toint(c.v)
+				if ch < 0 or ch > 255 then
+					return nil
+				end
+				out[i] = string.char(ch)
+			end
+			return cstr(table.concat(out))
 		end
-		return math.min(math.max(x, lo), hi)
-	end))
-	reg("math.sign", numeric(function(x)
-		return x > 0 and 1 or (x < 0 and -1 or 0)
-	end))
-	reg("math.round", numeric(function(x)
+	end)
+	reg("STRING_LEN", function(a)
+		if #a == 1 and a[1].t == "string" then
+			return cnum(#a[1].v)
+		end
+	end)
+	reg("STRING_SUB", function(a)
+		if #a >= 2 and a[1].t == "string" and num(a[2]) then
+			if #a >= 3 and not num(a[3]) then
+				return nil
+			end
+			local str = a[1].v
+			local len = #str
+			local first = toint(a[2].v)
+			local last = #a >= 3 and toint(a[3].v) or len
+			if first < 0 then first += len + 1 end
+			if last < 0 then last += len + 1 end
+			if last < 1 then
+				return cstr("")
+			end
+			first = first < 1 and 1 or first
+			last = last > len and len or last
+			if first <= last then
+				return cstr(string.sub(str, first, last))
+			end
+			return cstr("")
+		end
+	end)
+	reg("MATH_CLAMP", function(a)
+		if #a == 3 and num(a[1]) and num(a[2]) and num(a[3]) then
+			local lo, hi = a[2].v, a[3].v
+			if lo <= hi then
+				local v = a[1].v
+				v = v < lo and lo or v
+				v = v > hi and hi or v
+				return cnum(v)
+			end
+		end
+	end)
+	unary("MATH_SIGN", function(v) return v > 0 and 1 or (v < 0 and -1 or 0) end)
+	unary("MATH_ROUND", function(x)
 		if x ~= x or x == math.huge or x == -math.huge then
 			return x
 		end
 		return x >= 0 and math.floor(x + 0.5) or math.ceil(x - 0.5)
-	end))
-	reg("math.lerp", numeric(function(a, b, t)
-		if t == 1 then
-			return b
+	end)
+	reg("MATH_LERP", function(a)
+		if #a == 3 and num(a[1]) and num(a[2]) and num(a[3]) then
+			local x, y, t = a[1].v, a[2].v, a[3].v
+			return cnum((t == 1.0) and y or x + (y - x) * t)
 		end
-		return a + (b - a) * t
-	end))
-	reg("math.isnan", boolean(function(x)
-		return x ~= x
-	end))
-	reg("math.isinf", boolean(function(x)
-		return x == math.huge or x == -math.huge
-	end))
-	reg("math.isfinite", boolean(function(x)
-		return x == x and x ~= math.huge and x ~= -math.huge
-	end))
-	for _, n in { "arshift", "band", "bnot", "bor", "bxor", "lrotate", "lshift", "replace", "rrotate", "rshift", "extract", "countlz", "countrz", "byteswap" } do
-		if bit32[n] then
-			reg("bit32." .. n, numeric(bit32[n]))
-		end
+	end)
+	local function predicate(name, f)
+		reg(name, function(a)
+			if #a == 1 and num(a[1]) then
+				return cbool(f(a[1].v))
+			end
+		end)
 	end
-	if bit32.btest then
-		reg("bit32.btest", boolean(bit32.btest))
-	end
-	local function typeName(args)
-		if #args ~= 1 then
-			return nil
-		end
-		return { t = "string", v = args[1].t }
-	end
-	reg("type", typeName)
-	reg("typeof", typeName)
-	reg("string.len", function(args)
-		if #args == 1 and args[1].t == "string" then
-			return { t = "number", v = #args[1].v }
-		end
-	end)
-	reg("string.sub", function(args)
-		if (#args == 2 or #args == 3) and args[1].t == "string" and args[2].t == "number" and (not args[3] or args[3].t == "number") then
-			local ok, r = pcall(string.sub, args[1].v, args[2].v, args[3] and args[3].v)
-			if ok and #r <= 4096 then
-				return { t = "string", v = r }
-			end
-		end
-	end)
-	reg("string.char", function(args)
-		local vals = {}
-		for i, a in args do
-			if a.t ~= "number" then
-				return nil
-			end
-			vals[i] = a.v
-		end
-		if #vals == 0 then
-			return nil
-		end
-		local ok, r = pcall(string.char, table.unpack(vals))
-		if ok then
-			return { t = "string", v = r }
-		end
-	end)
-	reg("string.byte", function(args)
-		if #args >= 1 and #args <= 3 and args[1].t == "string" then
-			local vals = {}
-			for i = 2, #args do
-				if args[i].t ~= "number" then
-					return nil
-				end
-				vals[i - 1] = args[i].v
-			end
-			local ok, r = pcall(function()
-				return { string.byte(args[1].v, table.unpack(vals)) }
-			end)
-			if ok and #r == 1 then
-				return { t = "number", v = r[1] }
-			end
-		end
-	end)
+	predicate("MATH_ISNAN", function(x) return x ~= x end)
+	predicate("MATH_ISINF", function(x) return x == math.huge or x == -math.huge end)
+	predicate("MATH_ISFINITE", function(x) return x == x and x ~= math.huge and x ~= -math.huge end)
 end
 
 function C:foldBuiltinCall(node, args)
@@ -5894,6 +6656,242 @@ function C:modelCost(node, varc)
 	return 0, false
 end
 
+-- ===== packed inlining cost model (port of Compiler/src/CostModel.cpp) =====
+-- model: 8 saturating 7-bit lanes (lane 1 = baseline cost, lanes 2..8 = discounts when
+-- argument #i is constant). Lanes are kept in arrays because a 64-bit value does not
+-- fit in a Luau number.
+local COST_LITERAL = { true, true, true, true, true, true, true, true }
+local function costMake(c, mask)
+	return { model = { c < 127 and c or 127, 0, 0, 0, 0, 0, 0, 0 }, constant = mask }
+end
+local function costAddModels(a, b)
+	local r = {}
+	for i = 1, 8 do
+		local v = a[i] + b[i]
+		r[i] = v > 127 and 127 or v
+	end
+	return r
+end
+local function costMulModel(a, n)
+	local bs = n < 127 and n or 127
+	local r = {}
+	for i = 1, 8 do
+		local v = a[i] * bs
+		r[i] = v > 127 and 127 or v
+	end
+	return r
+end
+local function maskAny(m)
+	if not m then return false end
+	for i = 1, 8 do if m[i] then return true end end
+	return false
+end
+local function maskAll(m)
+	if not m then return false end
+	for i = 1, 8 do if not m[i] then return false end end
+	return true
+end
+local function costIsZero(c)
+	for i = 1, 8 do if c.model[i] ~= 0 then return false end end
+	return true
+end
+local function costAdd(a, b) -- operator+ / operator+= (the constant mask is dropped)
+	return { model = costAddModels(a.model, b.model), constant = nil }
+end
+local function costFold(x, y)
+	local newmodel = costAddModels(x.model, y.model)
+	local newconstant = {}
+	for i = 1, 8 do newconstant[i] = (x.constant and x.constant[i] or false) and (y.constant and y.constant[i] or false) end
+	local extra = { 0, 0, 0, 0, 0, 0, 0, 0 }
+	if not maskAll(newconstant) then
+		extra[1] = 1
+		for i = 2, 8 do if newconstant[i] then extra[i] = 1 end end
+	end
+	return { model = costAddModels(newmodel, extra), constant = newconstant }
+end
+local function costTripCount(from, to, step)
+	local function ok(v) return v >= -32767 and v <= 32767 and v == math.floor(v) end
+	if not (ok(from) and ok(to) and ok(step)) or step == 0 then return -1 end
+	if (step < 0 and to > from) or (step > 0 and to < from) then return 0 end
+	return math.floor((to - from) / step) + 1
+end
+
+function C:modelCostPacked(body, args)
+	local vars, result = {}, costMake(0)
+	for i = 1, #args do
+		if i > 7 then break end
+		local mask = {}
+		for j = 1, 8 do mask[j] = (j == i + 1) end
+		vars[args[i]] = mask
+	end
+	local visitStat
+	local function model(node)
+		if self.constants[node] ~= nil then return costMake(0, COST_LITERAL) end
+		local k = node.k
+		if k == "Group" or k == "Assert" then
+			return model(node.expr)
+		elseif k == "Nil" or k == "Bool" or k == "Num" or k == "Str" or k == "Int" then
+			return costMake(0, COST_LITERAL)
+		elseif k == "Local" then
+			return costMake(0, vars[node["local"]])
+		elseif k == "Global" then
+			return costMake(1)
+		elseif k == "Varargs" then
+			return costMake(3)
+		elseif k == "Call" then
+			local bfid = self.builtins[node]
+			local builtin = bfid ~= nil and bfid ~= 0
+			local builtinShort = builtin and #node.args <= 3
+			local cost = costMake(builtin and 2 or 3)
+			if not builtin then cost = costAdd(cost, model(node.func)) end
+			for _, a in node.args do
+				local ac = model(a)
+				cost = costAdd(cost, (costIsZero(ac) and not builtinShort) and costMake(1) or ac)
+			end
+			return cost
+		elseif k == "IndexName" then
+			return costAdd(model(node.expr), costMake(1))
+		elseif k == "IndexExpr" then
+			return costAdd(costAdd(model(node.expr), model(node.index)), costMake(1))
+		elseif k == "Function" then
+			return costMake(10)
+		elseif k == "Table" then
+			local cost = costMake(10)
+			for _, item in node.items do
+				if item.key then cost = costAdd(cost, model(item.key)) end
+				cost = costAdd(cost, model(item.value))
+				cost = costAdd(cost, costMake(1))
+			end
+			return cost
+		elseif k == "Unary" then
+			return costFold(model(node.expr), costMake(0, COST_LITERAL))
+		elseif k == "Binary" then
+			return costFold(model(node.left), model(node.right))
+		elseif k == "IfElse" then
+			local cond = model(node.condition)
+			return costAdd(costAdd(costAdd(cond, model(node.trueExpr)), model(node.falseExpr)), costMake(2))
+		elseif k == "Interp" then
+			local cost = costMake(3)
+			for _, e in node.expressions do cost = costAdd(cost, model(e)) end
+			return cost
+		end
+		return costMake(0)
+	end
+	local function assign(e)
+		if e.k == "Local" and vars[e["local"]] then vars[e["local"]] = nil end
+	end
+	local function loop(blk, iterCost, factor)
+		local before = result
+		result = costMake(0)
+		visitStat(blk)
+		result = costAdd(before, { model = costMulModel(costAddModels(result.model, iterCost.model), factor) })
+	end
+	local function addResult(c) result = costAdd(result, c) end
+	function visitStat(node)
+		local k = node.k
+		if k == "Block" then
+			for _, st in node.body do
+				visitStat(st)
+				if self:alwaysTerminates(st) then break end
+			end
+		elseif k == "If" then
+			if self:isConstantFalse(node.condition) then
+				if node.elsebody then visitStat(node.elsebody) end
+				return
+			end
+			if self:isConstantTrue(node.condition) then
+				visitStat(node.thenbody)
+				return
+			end
+			addResult(costMake(1 + ((node.elsebody and node.elsebody.k ~= "If") and 1 or 0)))
+			addResult(model(node.condition))
+			visitStat(node.thenbody)
+			if node.elsebody then visitStat(node.elsebody) end
+		elseif k == "For" then
+			addResult(model(node.from))
+			addResult(model(node.to))
+			if node.step then addResult(model(node.step)) end
+			local trip = -1
+			local function constNum(e)
+				local c = self.constants[e]
+				if c and c.t == "number" then return c.v end
+				return nil
+			end
+			local from, to = constNum(node.from), constNum(node.to)
+			local step = 1
+			if node.step then step = constNum(node.step) end
+			if from and to and step then trip = costTripCount(from, to, step) end
+			loop(node.body, costMake(1), trip < 0 and 3 or trip)
+		elseif k == "ForIn" then
+			for _, v in node.values do addResult(model(v)) end
+			loop(node.body, costMake(1), 3)
+		elseif k == "While" then
+			loop(node.body, model(node.condition), 3)
+		elseif k == "Repeat" then
+			loop(node.body, model(node.condition), 3)
+		elseif k == "LocalStat" then
+			for i, v in node.values do
+				local arg = model(v)
+				if maskAny(arg.constant) and i <= #node.vars then vars[node.vars[i]] = arg.constant end
+				addResult(arg)
+			end
+		elseif k == "Assign" then
+			for _, v in node.vars do assign(v) end
+			for i = 1, math.max(#node.vars, #node.values) do
+				local ac = costMake(0)
+				if i <= #node.vars then ac = costAdd(ac, model(node.vars[i])) end
+				if i <= #node.values then ac = costAdd(ac, model(node.values[i])) end
+				addResult(costIsZero(ac) and costMake(1) or ac)
+			end
+		elseif k == "CompoundAssign" then
+			assign(node.var)
+			addResult(costMake(node.var.k == "Local" and 1 or 2))
+			addResult(model(node.var))
+			addResult(model(node.value))
+		elseif k == "Break" or k == "Continue" then
+			addResult(costMake(1))
+		elseif k == "Return" then
+			for _, e in node.list do addResult(model(e)) end
+		elseif k == "ExprStat" then
+			addResult(model(node.expr))
+		elseif k == "FunctionStat" then
+			addResult(model(node.name))
+			addResult(costMake(10))
+		elseif k == "LocalFunction" then
+			addResult(costMake(10))
+		end
+	end
+	visitStat(body)
+	local m = result.model
+	local lanes = table.clone(m)
+	local lo = m[1] + m[2] * 256 + m[3] * 65536 + m[4] * 16777216
+	local hi = m[5] + m[6] * 256 + m[7] * 65536 + m[8] * 16777216
+	-- varint encoding of the 64-bit packed value
+	local out = {}
+	repeat
+		local group = lo % 128
+		lo = (lo - group) / 128 + (hi % 128) * 33554432
+		hi = (hi - hi % 128) / 128
+		local more = lo > 0 or hi > 0
+		out[#out + 1] = string.char(more and group + 128 or group)
+	until not more
+	return table.concat(out), lanes
+end
+
+-- inlining cost with the discounts of the arguments known to be constant (CostModel.cpp computeCost)
+local function computeCost(lanes, varsConst, varCount)
+	local cost = lanes[1]
+	if cost == 127 then
+		return cost
+	end
+	for i = 1, math.min(varCount, 7) do
+		if varsConst and varsConst[i] then
+			cost -= lanes[i + 1]
+		end
+	end
+	return cost
+end
+
 function C:undoLog(log)
 	for i = #log, 1, -1 do
 		local e = log[i]
@@ -5917,22 +6915,127 @@ function C:getFunctionExpr(node)
 	return nil
 end
 
-local ONE_RESULT = {}
+local BUILTIN_INFO = {}
 do
-	for name, id in BUILTIN_IDS do
-		local lib, fn = name:match("^(%a+)%.(%w+)$")
-		if lib == "math" then
-			if fn ~= "frexp" and fn ~= "modf" then
-				ONE_RESULT[id] = true
-			end
-		elseif lib == "bit32" then
-			ONE_RESULT[id] = true
-		elseif name == "string.len" or name == "string.sub" or name == "string.char" then
-			ONE_RESULT[id] = true
+	-- name = { params, results, noneSafe } (Builtins.cpp getBuiltinInfo)
+	local info = {
+	ASSERT = { -1, -1, false },
+	MATH_ABS = { 1, 1, true },
+	MATH_ACOS = { 1, 1, true },
+	MATH_ASIN = { 1, 1, true },
+	MATH_ATAN2 = { 2, 1, true },
+	MATH_ATAN = { 1, 1, true },
+	MATH_CEIL = { 1, 1, true },
+	MATH_COSH = { 1, 1, true },
+	MATH_COS = { 1, 1, true },
+	MATH_DEG = { 1, 1, true },
+	MATH_EXP = { 1, 1, true },
+	MATH_FLOOR = { 1, 1, true },
+	MATH_FMOD = { 2, 1, true },
+	MATH_FREXP = { 1, 2, true },
+	MATH_LDEXP = { 2, 1, true },
+	MATH_LOG10 = { 1, 1, true },
+	MATH_LOG = { -1, 1, false },
+	MATH_MAX = { -1, 1, false },
+	MATH_MIN = { -1, 1, false },
+	MATH_MODF = { 1, 2, true },
+	MATH_POW = { 2, 1, true },
+	MATH_RAD = { 1, 1, true },
+	MATH_SINH = { 1, 1, true },
+	MATH_SIN = { 1, 1, true },
+	MATH_SQRT = { 1, 1, true },
+	MATH_TANH = { 1, 1, true },
+	MATH_TAN = { 1, 1, true },
+	BIT32_ARSHIFT = { 2, 1, true },
+	BIT32_BAND = { -1, 1, false },
+	BIT32_BNOT = { 1, 1, true },
+	BIT32_BOR = { -1, 1, false },
+	BIT32_BXOR = { -1, 1, false },
+	BIT32_BTEST = { -1, 1, false },
+	BIT32_EXTRACT = { -1, 1, false },
+	BIT32_LROTATE = { 2, 1, true },
+	BIT32_LSHIFT = { 2, 1, true },
+	BIT32_REPLACE = { -1, 1, false },
+	BIT32_RROTATE = { 2, 1, true },
+	BIT32_RSHIFT = { 2, 1, true },
+	TYPE = { 1, 1, false },
+	STRING_BYTE = { -1, -1, false },
+	STRING_CHAR = { -1, 1, false },
+	STRING_LEN = { 1, 1, true },
+	TYPEOF = { 1, 1, false },
+	STRING_SUB = { -1, 1, false },
+	MATH_CLAMP = { 3, 1, true },
+	MATH_SIGN = { 1, 1, true },
+	MATH_ROUND = { 1, 1, true },
+	RAWSET = { 3, 1, false },
+	RAWGET = { 2, 1, false },
+	RAWEQUAL = { 2, 1, false },
+	TABLE_INSERT = { -1, 0, false },
+	TABLE_UNPACK = { -1, -1, false },
+	TABLE_CREATE = { -1, 1, false },
+	TABLE_CLEAR = { 1, 0, false },
+	VECTOR = { -1, 1, false },
+	BIT32_COUNTLZ = { 1, 1, true },
+	BIT32_COUNTRZ = { 1, 1, true },
+	SELECT_VARARG = { -1, -1, false },
+	RAWLEN = { 1, 1, true },
+	BIT32_EXTRACTK = { 3, 1, true },
+	GETMETATABLE = { 1, 1, false },
+	SETMETATABLE = { 2, 1, false },
+	TONUMBER = { -1, 1, false },
+	TOSTRING = { 1, 1, false },
+	BIT32_BYTESWAP = { 1, 1, true },
+	BUFFER_READI8 = { 2, 1, true },
+	BUFFER_READU8 = { 2, 1, true },
+	BUFFER_READI16 = { 2, 1, true },
+	BUFFER_READU16 = { 2, 1, true },
+	BUFFER_READI32 = { 2, 1, true },
+	BUFFER_READU32 = { 2, 1, true },
+	BUFFER_READF32 = { 2, 1, true },
+	BUFFER_READF64 = { 2, 1, true },
+	BUFFER_WRITEU8 = { 3, 0, true },
+	BUFFER_WRITEU16 = { 3, 0, true },
+	BUFFER_WRITEU32 = { 3, 0, true },
+	BUFFER_WRITEF32 = { 3, 0, true },
+	BUFFER_WRITEF64 = { 3, 0, true },
+	BUFFER_READVECTORF32X2 = { 2, 1, true },
+	BUFFER_READVECTORF32X3 = { 2, 1, true },
+	BUFFER_READVECTORF32X4 = { 2, 1, true },
+	BUFFER_WRITEVECTORF32X2 = { 3, 0, true },
+	BUFFER_WRITEVECTORF32X3 = { 3, 0, true },
+	BUFFER_WRITEVECTORF32X4 = { 3, 0, true },
+	VECTOR_MAGNITUDE = { 1, 1, true },
+	VECTOR_NORMALIZE = { 1, 1, true },
+	VECTOR_CROSS = { 2, 1, true },
+	VECTOR_DOT = { 2, 1, true },
+	VECTOR_FLOOR = { 1, 1, true },
+	VECTOR_CEIL = { 1, 1, true },
+	VECTOR_ABS = { 1, 1, true },
+	VECTOR_SIGN = { 1, 1, true },
+	VECTOR_CLAMP = { 3, 1, true },
+	VECTOR_MIN = { -1, 1, false },
+	VECTOR_MAX = { -1, 1, false },
+	VECTOR_LERP = { 3, 1, true },
+	MATH_LERP = { 3, 1, true },
+	MATH_ISNAN = { 1, 1, true },
+	MATH_ISINF = { 1, 1, true },
+	MATH_ISFINITE = { 1, 1, true },
+	}
+	for name, v in info do
+		local id = LBF[name]
+		if id then
+			BUILTIN_INFO[id] = { params = v[1], results = v[2], noneSafe = v[3] }
 		end
 	end
-	for _, n in { "type", "typeof", "rawlen", "rawequal", "rawget", "rawset", "getmetatable", "setmetatable", "tonumber", "tostring" } do
-		ONE_RESULT[BUILTIN_IDS[n]] = true
+end
+local ONE_RESULT = {}
+do
+	-- builtins that always return exactly one value (Builtins.cpp getBuiltinInfo: results == 1)
+	for _, n in { "MATH_ABS", "MATH_ACOS", "MATH_ASIN", "MATH_ATAN2", "MATH_ATAN", "MATH_CEIL", "MATH_COSH", "MATH_COS", "MATH_DEG", "MATH_EXP", "MATH_FLOOR", "MATH_FMOD", "MATH_LDEXP", "MATH_LOG10", "MATH_LOG", "MATH_MAX", "MATH_MIN", "MATH_POW", "MATH_RAD", "MATH_SINH", "MATH_SIN", "MATH_SQRT", "MATH_TANH", "MATH_TAN", "BIT32_ARSHIFT", "BIT32_BAND", "BIT32_BNOT", "BIT32_BOR", "BIT32_BXOR", "BIT32_BTEST", "BIT32_EXTRACT", "BIT32_LROTATE", "BIT32_LSHIFT", "BIT32_REPLACE", "BIT32_RROTATE", "BIT32_RSHIFT", "TYPE", "STRING_CHAR", "STRING_LEN", "TYPEOF", "STRING_SUB", "MATH_CLAMP", "MATH_SIGN", "MATH_ROUND", "RAWSET", "RAWGET", "RAWEQUAL", "TABLE_CREATE", "VECTOR", "BIT32_COUNTLZ", "BIT32_COUNTRZ", "RAWLEN", "BIT32_EXTRACTK", "GETMETATABLE", "SETMETATABLE", "TONUMBER", "TOSTRING", "BIT32_BYTESWAP", "BUFFER_READI8", "BUFFER_READU8", "BUFFER_READI16", "BUFFER_READU16", "BUFFER_READI32", "BUFFER_READU32", "BUFFER_READF32", "BUFFER_READF64", "BUFFER_READVECTORF32X2", "BUFFER_READVECTORF32X3", "BUFFER_READVECTORF32X4", "VECTOR_MAGNITUDE", "VECTOR_NORMALIZE", "VECTOR_CROSS", "VECTOR_DOT", "VECTOR_FLOOR", "VECTOR_CEIL", "VECTOR_ABS", "VECTOR_SIGN", "VECTOR_CLAMP", "VECTOR_MIN", "VECTOR_MAX", "VECTOR_LERP", "MATH_LERP", "MATH_ISNAN", "MATH_ISINF", "MATH_ISFINITE" } do
+		local id = LBF[n]
+		if id then
+			ONE_RESULT[id] = true
+		end
 	end
 end
 
@@ -6083,10 +7186,11 @@ function C:getUpval(l)
 end
 
 function C:pushLocal(l, reg)
-	if #self.localStack >= 200 then
+	if self.activeLocals >= 200 then
 		raise(l.line, "Out of local registers when trying to allocate %s: exceeded limit %d", l.name, 200)
 	end
 	self.localStack[#self.localStack + 1] = l
+	self.activeLocals += 1
 	local rec = self.locals[l]
 	if not rec then
 		rec = { captured = false }
@@ -6095,6 +7199,85 @@ function C:pushLocal(l, reg)
 	rec.reg = reg
 	rec.allocated = true
 	rec.debugpc = self.b:getDebugPC()
+	self.regCaptured[reg] = rec.captured
+	self.localUses[reg] = (self.localUses[reg] or 0) + 1
+end
+
+function C:recordLocalDebugInfo(astLocal, rec, endpc)
+	if self.dbg >= 2 then
+		self.b:pushDebugLocal(astLocal.name, rec.reg, rec.debugpc, endpc)
+	end
+end
+
+-- Returns true if releasing the local also freed the last use of its register
+function C:releaseLocal(rec)
+	rec.allocated = false
+	self.activeLocals -= 1
+	self.regCaptured[rec.reg] = false
+	local uses = (self.localUses[rec.reg] or 1) - 1
+	self.localUses[rec.reg] = uses
+	return uses == 0
+end
+
+function C:findFreeLocalReg(reg)
+	local free = self.freeLocalRegs
+	for i = 1, #free do
+		if free[i].reg == reg then
+			return i
+		elseif free[i].reg > reg then
+			break
+		end
+	end
+	return nil
+end
+
+-- A local that is never read again gives its register back for later locals
+function C:popStatLocals(owner, beforeStat, start)
+	if self.opt == 0 then
+		return
+	end
+	local st = self.localStack
+	for i = start + 1, #st do
+		local l = st[i]
+		local rec = self.locals[l]
+		if rec.allocated and not rec.reused and not rec.captured then
+			local var = self.variables[l]
+			if var and var.owner == owner and not var.nonLexicalUse then
+				local statStart = beforeStat.spos
+				local last = var.lastUsed
+				if statStart and (not last or (last.epos and statStart > last.epos)) then
+					if self:releaseLocal(rec) then
+						local free = { reg = rec.reg, ["local"] = table.clone(rec), astLocal = l, isArgument = i <= self.argCount }
+						-- free registers are kept ordered from low to high
+						local list, pos = self.freeLocalRegs, #self.freeLocalRegs + 1
+						for j = 1, #list do
+							if list[j].reg >= rec.reg then
+								pos = j
+								break
+							end
+						end
+						table.insert(list, pos, free)
+						rec.reused = true
+					else
+						self:recordLocalDebugInfo(l, rec, self.b:getDebugPC())
+					end
+				end
+			end
+		end
+	end
+end
+
+function C:tryReuseLocalReg(l)
+	if #self.freeLocalRegs == 0 or not self.variables[l] then
+		return nil
+	end
+	local rec = self.locals[l]
+	if rec and rec.captured then
+		return nil
+	end
+	local free = table.remove(self.freeLocalRegs)
+	self:recordLocalDebugInfo(free.astLocal, free["local"], self.b:getDebugPC())
+	return free.reg
 end
 
 function C:areLocalsCaptured(start)
@@ -6126,10 +7309,20 @@ end
 function C:popLocals(start)
 	local st = self.localStack
 	for i = start + 1, #st do
-		local l = self.locals[st[i]]
-		l.allocated = false
-		if self.dbg >= 2 then
-			self.b:pushDebugLocal(st[i].name, l.reg, l.debugpc, self.b:getDebugPC())
+		local rec = self.locals[st[i]]
+		if rec.reused then
+			-- the local leaves scope completely: its register can no longer be handed out
+			local idx = self:findFreeLocalReg(rec.reg)
+			if idx then
+				local free = self.freeLocalRegs[idx]
+				self:recordLocalDebugInfo(free.astLocal, free["local"], self.b:getDebugPC())
+				table.remove(self.freeLocalRegs, idx)
+			end
+			rec.allocated = false
+			rec.reused = false
+		elseif rec.allocated then
+			self:releaseLocal(rec)
+			self:recordLocalDebugInfo(st[i], rec, self.b:getDebugPC())
 		end
 	end
 	for i = #st, start + 1, -1 do
@@ -6240,13 +7433,45 @@ function C:compileExprVarargs(expr, target, targetCount, multRet)
 	self.b:emitABC(OP.GETVARARGS, target, multRet and 0 or targetCount + 1, 0)
 end
 
-function C:compileExprFastcallN(expr, target, targetCount, targetTop, multRet, regs, bfid)
+function C:compileExprSelectVararg(expr, target, targetCount, targetTop, multRet, regs)
+	local b = self.b
+	local arg = expr.args[1]
+	local argreg
+	local lreg = self:getExprLocalReg(arg)
+	if lreg >= 0 then
+		argreg = lreg
+	else
+		argreg = regs + 1
+		self:compileExprTempTop(arg, argreg)
+	end
+	local fastcallLabel = b:emitLabel()
+	b:emitABC(OP.FASTCALL1, LBF.SELECT_VARARG, argreg, 0)
+	-- these instructions are normally not executed and are used as a fallback for FASTCALL
+	self:compileExprTemp(expr.func, regs)
+	if argreg ~= regs + 1 then
+		b:emitABC(OP.MOVE, regs + 1, argreg, 0)
+	end
+	b:emitABC(OP.GETVARARGS, regs + 2, 0, 0)
+	local callLabel = b:emitLabel()
+	if not b:patchSkipC(fastcallLabel, callLabel) then
+		raise(expr.func.line, "Exceeded jump distance limit; simplify the code to compile")
+	end
+	b:emitABC(OP.CALL, regs, 0, multRet and 0 or targetCount + 1)
+	if not targetTop then
+		for i = 0, targetCount - 1 do
+			b:emitABC(OP.MOVE, target + i, regs + i, 0)
+		end
+	end
+end
+
+function C:compileExprFastcallN(expr, target, targetCount, targetTop, multRet, regs, bfid, bfK)
 	local b = self.b
 	local nargs = #expr.args
+	local hasK = bfK ~= nil and bfK >= 0
 	local opc
 	if nargs == 1 then
 		opc = OP.FASTCALL1
-	elseif nargs == 2 and self:isConstant(expr.args[2]) then
+	elseif hasK or (nargs == 2 and self:isConstant(expr.args[2])) then
 		opc = OP.FASTCALL2K
 	elseif nargs == 2 then
 		opc = OP.FASTCALL2
@@ -6268,7 +7493,11 @@ function C:compileExprFastcallN(expr, target, targetCount, targetTop, multRet, r
 				args[i] = reg
 			else
 				args[i] = regs + i
-				self:compileExprTempTop(a, args[i])
+				-- temporarily swap out regTop to have targetTop work correctly here
+				local saved = self.regTop
+				self.regTop = args[i] + 1
+				args[i] = self:compileExprAutoTemp(a, args[i])
+				self.regTop = saved
 			end
 		end
 	end
@@ -6277,7 +7506,7 @@ function C:compileExprFastcallN(expr, target, targetCount, targetTop, multRet, r
 	if opc == OP.FASTCALL3 then
 		b:emitAux(args[2] + args[3] * 256)
 	elseif opc ~= OP.FASTCALL1 then
-		b:emitAux(args[2])
+		b:emitAux(hasK and bfK or args[2])
 	end
 	for i = 1, nargs do
 		if i > 1 and opc == OP.FASTCALL2K then
@@ -6326,8 +7555,35 @@ function C:compileExprCallImpl(expr, target, targetCount, targetTop, multRet)
 	local bfid = -1
 	if self.opt >= 1 and not expr.self then
 		local id = self.builtins[expr]
-		if id and id ~= 0 and id ~= LBF.SELECT_VARARG then
+		if id and id ~= 0 then
 			bfid = id
+		end
+	end
+	if bfid == LBF.SELECT_VARARG then
+		-- compile select(_, ...) as FASTCALL1; the builtin reads the variadic arguments directly
+		if not multRet and targetCount == 1 then
+			return self:compileExprSelectVararg(expr, target, targetCount, targetTop, multRet, regs)
+		else
+			bfid = -1
+		end
+	end
+	-- bit32.extract with constant in-range field/width compiles to FASTCALL2K and a special builtin
+	if bfid == LBF.BIT32_EXTRACT and nargs == 3 and self:isConstant(expr.args[2]) and self:isConstant(expr.args[3]) then
+		local fc, wc = self.constants[expr.args[2]], self.constants[expr.args[3]]
+		local function trunc(c)
+			if c.t ~= "number" then
+				return -1
+			end
+			return c.v >= 0 and math.floor(c.v) or math.ceil(c.v)
+		end
+		local fi, wi = trunc(fc), trunc(wc)
+		if fi >= 0 and wi > 0 and fi + wi <= 32 then
+			local fwp = fi + (wi - 1) * 32
+			local cid = b:addConstantNumber(fwp)
+			if cid < 0 then
+				raise(expr.line, "Exceeded constant limit; simplify the code to compile")
+			end
+			return self:compileExprFastcallN(expr, target, targetCount, targetTop, multRet, regs, LBF.BIT32_EXTRACTK, cid)
 		end
 	end
 	local maxFast = 2
@@ -6339,8 +7595,25 @@ function C:compileExprCallImpl(expr, target, targetCount, targetTop, multRet)
 			end
 		end
 	end
-	if bfid >= 0 and nargs >= 1 and nargs <= maxFast and not self:isExprMultRet(expr.args[nargs]) then
-		return self:compileExprFastcallN(expr, target, targetCount, targetTop, multRet, regs, bfid)
+	if bfid >= 0 and nargs >= 1 and nargs <= maxFast then
+		if not self:isExprMultRet(expr.args[nargs]) then
+			return self:compileExprFastcallN(expr, target, targetCount, targetTop, multRet, regs, bfid)
+		elseif self.opt >= 2 then
+			-- a none-safe builtin with matching arity behaves the same whether the last argument returns 0, 1 or many values
+			local info = BUILTIN_INFO[bfid]
+			if info and nargs == info.params and info.noneSafe then
+				return self:compileExprFastcallN(expr, target, targetCount, targetTop, multRet, regs, bfid)
+			end
+		end
+	end
+	-- pcall/xpcall have a dedicated fastcall instruction (bytecode version 14+)
+	local fastPcallId = -1
+	if self.version >= 14 and self.opt >= 1 and not expr.self and expr.func.k == "Global" and self:globalState(expr.func.name) ~= "Written" then
+		if expr.func.name == "pcall" and nargs >= 1 then
+			fastPcallId = 0
+		elseif expr.func.name == "xpcall" and nargs >= 2 then
+			fastPcallId = 1
+		end
 	end
 	local selfreg = 0
 	if expr.self then
@@ -6352,7 +7625,7 @@ function C:compileExprCallImpl(expr, target, targetCount, targetTop, multRet)
 			selfreg = regs
 			self:compileExprTempTop(fi.expr, selfreg)
 		end
-	elseif bfid < 0 then
+	elseif bfid < 0 and fastPcallId < 0 then
 		self:compileExprTempTop(expr.func, regs)
 	end
 	local multCall = false
@@ -6371,16 +7644,28 @@ function C:compileExprCallImpl(expr, target, targetCount, targetTop, multRet)
 		local cid = self:stringConst(fi, fi.index)
 		b:emitABC(OP.NAMECALL, regs, selfreg, b.getStringHash(fi.index))
 		b:emitAux(cid)
-	elseif bfid >= 0 then
+	elseif bfid >= 0 or fastPcallId >= 0 then
 		local fastcallLabel = b:emitLabel()
-		b:emitABC(OP.FASTCALL, bfid, 0, 0)
+		if fastPcallId >= 0 then
+			b:emitABC(OP.FASTPCALL, fastPcallId, nargs - (multCall and 1 or 0), 0)
+		else
+			b:emitABC(OP.FASTCALL, bfid, 0, 0)
+		end
 		self:compileExprTemp(expr.func, regs)
 		local callLabel = b:emitLabel()
 		if not b:patchSkipC(fastcallLabel, callLabel) then
 			raise(expr.func.line, "Exceeded jump distance limit; simplify the code to compile")
 		end
 	end
-	b:emitABC(OP.CALL, regs, multCall and 0 or (selfn + nargs + 1), multRet and 0 or targetCount + 1)
+	-- call-target feedback (bytecode version 11+): only for plain calls outside the main chunk
+	local canInline = self.curFunc.functionDepth ~= 0 and not multCall and not multRet
+	if self.version >= 11 and bfid < 0 and fastPcallId < 0 and canInline then
+		local fbSlot = b:addCallTargetSlot(b:getInstructionCount())
+		b:emitABC(OP.CALLFB, regs, selfn + nargs + 1, targetCount + 1)
+		b:emitAux(fbSlot)
+	else
+		b:emitABC(OP.CALL, regs, multCall and 0 or (selfn + nargs + 1), multRet and 0 or targetCount + 1)
+	end
 	if not targetTop then
 		for i = 0, targetCount - 1 do
 			b:emitABC(OP.MOVE, target + i, regs + i, 0)
@@ -6996,7 +8281,7 @@ function C:compileExprIndexName(expr, target, targetTemp)
 	if localReg >= 0 then
 		reg = localReg
 	elseif targetTemp then
-		self:compileExprTemp(expr.expr, target)
+		reg = self:compileExprAutoTemp(expr.expr, target)
 	else
 		reg = self:compileExprAuto(expr.expr)
 	end
@@ -7121,14 +8406,36 @@ function C:compileExprTemp(node, target)
 	self:compileExpr(node, target, true)
 end
 
+function C:compileExprAutoTemp(node, target, forbiddenSourceReg)
+	if self.opt == 0 then
+		self:compileExprTemp(node, target)
+		return target
+	end
+	local b = self.b
+	local marker = b:emitLabel()
+	self:compileExprTemp(node, target)
+	-- if only a single instruction was generated, check if it's a move of a register that we can elide
+	if b:emitLabel() == marker + 1 then
+		local insn = b:lastInstruction()
+		if insn % 256 == OP.MOVE and (insn // 256) % 256 == target then
+			local src = (insn // 65536) % 256
+			-- captured registers might get modified while the operation is lowered and rely on the move copy
+			if not self.regCaptured[src] and src ~= forbiddenSourceReg then
+				b:undoEmit()
+				target = src
+			end
+		end
+	end
+	return target
+end
+
 function C:compileExprAuto(node)
 	local reg = self:getExprLocalReg(node)
 	if reg >= 0 then
 		return reg
 	end
 	reg = self:allocReg(node, 1)
-	self:compileExprTemp(node, reg)
-	return reg
+	return self:compileExprAutoTemp(node, reg)
 end
 
 function C:compileExprSide(node)
@@ -7145,7 +8452,7 @@ function C:compileExprTempN(node, target, targetCount, targetTop)
 	if targetCount == 255 then
 		raise(node.line, "Exceeded result count limit; simplify the code to compile")
 	end
-	if node.k == "Call" and not self.constants[node] then
+	if node.k == "Call" then
 		self:compileExprCall(node, target, targetCount, targetTop)
 	elseif node.k == "Varargs" then
 		self:compileExprVarargs(node, target, targetCount)
@@ -7430,6 +8737,7 @@ function C:compileStatRepeat(stat)
 	local continueValidated = false
 	local conditionLocals = 0
 	for _, bs in body.body do
+		self:popStatLocals(body, bs, oldLocals)
 		self:compileStat(bs)
 		if not loop.continueUsed then
 			loop.localOffsetContinue = #self.localStack
@@ -7475,11 +8783,13 @@ function C:compileStatReturn(stat)
 	if #stat.list >= 255 then
 		raise(stat.line, "Exceeded return count limit; simplify the code to compile")
 	end
+	local b = self.b
 	local rt = self.regTop
 	local list = stat.list
 	local temp = 0
 	local consecutive = false
 	local multRet = false
+	-- return locals directly instead of copying them into a temporary
 	local first = #list > 0 and self:getExprLocalReg(list[1]) or -1
 	if first >= 0 then
 		temp = first
@@ -7491,7 +8801,35 @@ function C:compileStatReturn(stat)
 			end
 		end
 	end
-	if not consecutive and #list > 0 then
+	-- try to re-adjust a non-consecutive sequence into a consecutive prefix and extra moves
+	if not consecutive and #list > 1 then
+		local allLocals = true
+		for _, e in list do
+			if self:getExprLocalReg(e) == -1 then
+				allLocals = false
+			end
+		end
+		if allLocals then
+			local base = self:getExprLocalReg(list[1])
+			local prefix = 1
+			while prefix < #list and self:getExprLocalReg(list[prefix + 1]) == base + prefix do
+				prefix += 1
+			end
+			if base + prefix == self.regTop then
+				self:allocReg(stat, #list - prefix)
+				for i = prefix, #list - 1 do
+					b:emitABC(OP.MOVE, base + i, self:getExprLocalReg(list[i + 1]), 0)
+				end
+				temp = base
+				consecutive = true
+			end
+		end
+	end
+	if not consecutive and #list == 1 and not self:isExprMultRet(list[1]) then
+		-- a single expression return might be able to elide the extra move into the fresh register
+		temp = self:allocReg(stat, 1)
+		temp = self:compileExprAutoTemp(list[1], temp)
+	elseif not consecutive and #list > 0 then
 		temp = self:allocReg(stat, #list)
 		for i, e in list do
 			if i == #list then
@@ -7505,7 +8843,7 @@ function C:compileStatReturn(stat)
 	if multRet then
 		self.hasMultiRet = true
 	end
-	self.b:emitABC(OP.RETURN, temp, multRet and 0 or #list + 1, 0)
+	b:emitABC(OP.RETURN, temp, multRet and 0 or #list + 1, 0)
 	self.regTop = rt
 end
 
@@ -7537,6 +8875,18 @@ function C:compileStatLocal(stat)
 				self:pushLocal(stat.vars[1], reg)
 				return
 			end
+		end
+		local frame = self.inlineFrames[#self.inlineFrames]
+		if frame and frame.resultLocal == stat.vars[1] then
+			self:compileExprTemp(stat.values[1], frame.target)
+			self:pushLocal(stat.vars[1], frame.target)
+			return
+		end
+		local target = self:tryReuseLocalReg(stat.vars[1])
+		if target then
+			self:compileExprTemp(stat.values[1], target)
+			self:pushLocal(stat.vars[1], target)
+			return
 		end
 	end
 	local vars = self:allocReg(stat, #stat.vars)
@@ -7820,6 +9170,7 @@ function C:compileStat(node)
 		local oldLocals = #self.localStack
 		local terminatesEarly = false
 		for _, s in node.body do
+			self:popStatLocals(node, s, 0)
 			self:compileStat(s)
 			if self:alwaysTerminates(s) then
 				terminatesEarly = true
@@ -7877,7 +9228,7 @@ function C:compileStat(node)
 	elseif k == "FunctionStat" then
 		self:compileStatFunction(node)
 	elseif k == "LocalFunction" then
-		local var = self:allocReg(node, 1)
+		local var = self:tryReuseLocalReg(node.name) or self:allocReg(node, 1)
 		self:pushLocal(node.name, var)
 		self:compileExprFunction(node.func, var)
 		self.locals[node.name].debugpc = b:getDebugPC()
@@ -7890,6 +9241,7 @@ end
 
 function C:compileFunction(func, initialFlags)
 	local b = self.b
+	self.curFunc = func
 	local nself = func.self and 1 or 0
 	local numparams = #func.args + nself
 	local fid = b:beginFunction(numparams, func.vararg)
@@ -7904,9 +9256,11 @@ function C:compileFunction(func, initialFlags)
 	for i, a in func.args do
 		self:pushLocal(a, args + nself + i - 1)
 	end
+	self.argCount = #self.localStack
 	local body = func.body
 	local terminatesEarly = false
 	for _, s in body.body do
+		self:popStatLocals(body, s, 0)
 		self:compileStat(s)
 		if self:alwaysTerminates(s) then
 			terminatesEarly = true
@@ -7942,14 +9296,33 @@ function C:compileFunction(func, initialFlags)
 		flags = bor(flags, 4)
 	end
 	local upvals = self.upvals
-	b:endFunction(self.stackSize, #upvals, flags)
+	local costBytes, costLanes
+	if not self.hasMultiRet and not self.getfenvUsed and not self.setfenvUsed and #upvals == 0 then
+		flags = bor(flags, 8) -- LPF_INLINABLE
+		costBytes, costLanes = self:modelCostPacked(func.body, func.args)
+	end
+	b:endFunction(self.stackSize, #upvals, flags, costBytes)
 	local info = { id = fid, upvals = upvals }
 	if self.opt >= 2 and not func.vararg and not func.self and not self.getfenvUsed and not self.setfenvUsed then
 		info.canInline = true
 		info.stackSize = self.stackSize
 		info.cost = self:modelCost(func.body, {})
+		if not costLanes then
+			_, costLanes = self:modelCostPacked(func.body, func.args)
+		end
+		info.costLanes = costLanes
+		-- track functions that only ever return a single value (and which value) for inlining
 		if self:alwaysTerminates(func.body) then
-			info.returnsOne = self:returnsOneVisit(func.body)
+			local rv = self:analyzeReturns(func)
+			info.returnsOne = rv.returnsOne
+			info.returnKind = rv.kind
+			info.returnLocal = rv["local"]
+			if rv["local"] then
+				local lc = self.locals[rv["local"]]
+				if lc and lc.captured then
+					info.returnLocalCaptured = true
+				end
+			end
 		end
 	end
 	self.functions[func] = info
@@ -8077,17 +9450,17 @@ function C:tryCompileInlinedCall(expr, func, target, targetCount, multRet)
 	local hasConstant = false
 	for i = 1, math.min(nparams, nargs, 8) do
 		if self:isConstant(expr.args[i]) then
-			varc[func.args[i]] = true
+			varc[i] = true
 			hasConstant = true
 		end
 	end
 	if nargs ~= 0 and not self:isExprMultRet(expr.args[nargs]) then
 		for i = nargs + 1, math.min(nparams, 8) do
-			varc[func.args[i]] = true
+			varc[i] = true
 			hasConstant = true
 		end
 	end
-	local inlinedCost = fi.cost
+	local callLanes = fi.costLanes
 	if hasConstant then
 		local log = {}
 		local prevLog = self.changeLog
@@ -8109,13 +9482,12 @@ function C:tryCompileInlinedCall(expr, func, target, targetCount, multRet)
 			end
 		end
 		self:foldStat(func.body)
-		inlinedCost = self:modelCost(func.body, varc)
+		_, callLanes = self:modelCostPacked(func.body, func.args)
 		self.changeLog = prevLog
 		self:undoLog(log)
-	else
-		inlinedCost = fi.cost
 	end
-	local baseline = fi.cost + 3
+	local inlinedCost = computeCost(callLanes, varc, math.min(nparams, 8))
+	local baseline = computeCost(fi.costLanes, nil, 0) + 3
 	local profit = inlinedCost == 0 and 300 or math.min(300, math.floor(100 * baseline / inlinedCost))
 	local threshold = math.floor(25 * profit / 100)
 	local isIife = unwrap(expr.func).k == "Function"
@@ -8131,10 +9503,14 @@ function C:compileInlinedCall(expr, func, target, targetCount)
 	local rt = self.regTop
 	local oldLocals = #self.localStack
 	local nparams, nargs = #func.args, #expr.args
+	local fi = self.functions[func]
+	-- the result is written straight into the target register unless captured locals could observe it
+	local noTargetMoveElision = fi.returnLocalCaptured or targetCount == 0 or self.regCaptured[target]
 	local args = {}
 	for i, var in func.args do
 		local arg = expr.args[i]
 		local v = self.variables[var]
+		local canUseParameterTarget = fi.returnKind == "Parameter" and fi.returnLocal == var and not noTargetMoveElision
 		if i == nargs and nparams > nargs and self:isExprMultRet(arg) then
 			local tail = nparams - nargs + 1
 			local reg = self:allocReg(arg, tail)
@@ -8148,13 +9524,22 @@ function C:compileInlinedCall(expr, func, target, targetCount)
 			end
 			break
 		elseif v and v.written then
-			local reg = self:allocReg(arg or expr, 1)
-			if arg then
-				self:compileExprTemp(arg, reg)
+			if canUseParameterTarget and not self:isRegisterUsedInCallArguments(expr, arg, i, target) then
+				if arg then
+					self:compileExprTemp(arg, target)
+				else
+					b:emitABC(OP.LOADNIL, target, 0, 0)
+				end
+				args[#args + 1] = { var = var, reg = target }
 			else
-				b:emitABC(OP.LOADNIL, reg, 0, 0)
+				local reg = self:allocReg(arg or expr, 1)
+				if arg then
+					self:compileExprTemp(arg, reg)
+				else
+					b:emitABC(OP.LOADNIL, reg, 0, 0)
+				end
+				args[#args + 1] = { var = var, reg = reg }
 			end
-			args[#args + 1] = { var = var, reg = reg }
 		elseif not arg then
 			args[#args + 1] = { var = var, value = { t = "nil" } }
 		elseif self.constants[arg] then
@@ -8165,9 +9550,12 @@ function C:compileInlinedCall(expr, func, target, targetCount)
 			local reg = le.k == "Local" and self:getExprLocalReg(le) or -1
 			if reg >= 0 and (not lv or not lv.written) then
 				args[#args + 1] = { var = var, reg = reg, init = lv and lv.init }
+			elseif canUseParameterTarget and not self:isRegisterUsedInCallArguments(expr, arg, i, target) then
+				self:compileExprTemp(arg, target)
+				args[#args + 1] = { var = var, reg = target }
 			else
 				local temp = self:allocReg(arg, 1)
-				self:compileExprTemp(arg, temp)
+				temp = self:compileExprAutoTemp(arg, temp, target)
 				args[#args + 1] = { var = var, reg = temp, init = arg }
 			end
 		end
@@ -8186,7 +9574,8 @@ function C:compileInlinedCall(expr, func, target, targetCount)
 			end
 		end
 	end
-	local frame = { func = func, localOffset = oldLocals, target = target, targetCount = targetCount, returnJumps = {} }
+	local resultLocal = (fi.returnKind == "Local" and not noTargetMoveElision) and fi.returnLocal or nil
+	local frame = { func = func, localOffset = oldLocals, target = target, targetCount = targetCount, returnJumps = {}, resultLocal = resultLocal }
 	self.inlineFrames[#self.inlineFrames + 1] = frame
 	local log = {}
 	local prevLog = self.changeLog
@@ -8194,6 +9583,7 @@ function C:compileInlinedCall(expr, func, target, targetCount)
 	self:foldStat(func.body)
 	local terminatesEarly = false
 	for _, st in func.body.body do
+		self:popStatLocals(func.body, st, oldLocals)
 		self:compileStat(st)
 		if self:alwaysTerminates(st) then
 			terminatesEarly = true
@@ -8227,6 +9617,85 @@ function C:compileInlinedCall(expr, func, target, targetCount)
 	self.regTop = rt
 end
 
+function C:analyzeReturns(func)
+	local st = { returnsOne = true, kind = "None", ["local"] = nil }
+	local isParam = {}
+	for _, a in func.args do
+		isParam[a] = true
+	end
+	local function visit(node)
+		local k = node.k
+		if k == "Return" then
+			local list = node.list
+			if #list == 1 and not self:isExprMultRet(list[1]) then
+				local e = list[1]
+				while e.k == "Group" or e.k == "Assert" do
+					e = e.expr
+				end
+				if e.k == "Local" then
+					local kind, l = "Local", e["local"]
+					if isParam[l] then
+						kind = "Parameter"
+					end
+					if e.upvalue then
+						kind, l = "Expression", nil
+					end
+					if st.kind == "None" then
+						st.kind, st["local"] = kind, l
+					elseif st.kind ~= kind or st["local"] ~= l then
+						st.kind, st["local"] = "Unknown", nil
+					end
+				else
+					if st.kind == "None" then
+						st.kind = "Expression"
+					elseif st.kind ~= "Expression" then
+						st.kind, st["local"] = "Unknown", nil
+					end
+				end
+			else
+				st.returnsOne, st.kind, st["local"] = false, "Unknown", nil
+			end
+		elseif k == "Block" then
+			for _, c in node.body do visit(c) end
+		elseif k == "If" then
+			visit(node.thenbody)
+			if node.elsebody then visit(node.elsebody) end
+		elseif k == "While" or k == "Repeat" or k == "For" or k == "ForIn" then
+			visit(node.body)
+		end
+	end
+	visit(func.body)
+	return st
+end
+
+function C:isRegisterUsedInCallArguments(expr, arg, startArg, reg)
+	local used = false
+	local function visit(node)
+		if used then
+			return
+		end
+		if node.k == "Local" then
+			local l = self.locals[node["local"]]
+			if l and l.allocated and l.reg == reg then
+				used = true
+			end
+			return
+		end
+		forEachChild(node, visit)
+	end
+	-- allow direct use of the target register in the current argument
+	if arg and self:getExprLocalReg(arg) ~= reg then
+		visit(expr.args[startArg])
+	end
+	for i = startArg + 1, #expr.args do
+		if used then
+			break
+		end
+		visit(expr.args[i])
+	end
+	return used
+end
+
 function C:returnsOneVisit(node)
 	if node.k == "Return" then
 		return #node.list == 1 and not self:isExprMultRet(node.list[1])
@@ -8245,7 +9714,7 @@ end
 local OPLEN = {}
 for _, n in { "GETGLOBAL", "SETGLOBAL", "GETIMPORT", "GETTABLEKS", "SETTABLEKS", "NAMECALL", "JUMPIFEQ", "JUMPIFLE", "JUMPIFLT", "JUMPIFNOTEQ",
 	"JUMPIFNOTLE", "JUMPIFNOTLT", "NEWTABLE", "SETLIST", "FORGLOOP", "LOADKX", "FASTCALL2", "FASTCALL2K", "FASTCALL3", "JUMPXEQKNIL",
-	"JUMPXEQKB", "JUMPXEQKN", "JUMPXEQKS" } do
+	"JUMPXEQKB", "JUMPXEQKN", "JUMPXEQKS", "CALLFB" } do
 	OPLEN[OP[n]] = 2
 end
 
@@ -8267,9 +9736,25 @@ local function compileOrThrow(source, options)
 			optLevel = tonumber(n)
 		elseif h == "native" then
 			mainFlags = bor(mainFlags, 1)
+			optLevel = 2 -- native compilation implies optimization level 2 (until a later --!optimize lowers it)
 		end
 	end
 	optLevel = math.clamp(optLevel, 0, 2)
+	local function hasNativeFunction(node)
+		if node.k == "Function" and node.hasNative then
+			return true
+		end
+		local found = false
+		forEachChild(node, function(c)
+			if not found and hasNativeFunction(c) then
+				found = true
+			end
+		end)
+		return found
+	end
+	if hasNativeFunction(root) then
+		optLevel = 2
+	end
 	dbgLevel = math.clamp(dbgLevel, 0, 2)
 	local version = options.bytecodeVersion or 6
 	if version < 3 or version > 14 then
@@ -8279,9 +9764,12 @@ local function compileOrThrow(source, options)
 	builder:setOpLengths(OPLEN)
 	local comp = newCompiler(builder, { optimizationLevel = optLevel, debugLevel = dbgLevel, mutableGlobals = options.mutableGlobals, version = version, coverageLevel = options.coverageLevel })
 	comp:trackValues(root)
-	comp:scanFenv(root)
+	if optLevel >= 1 then
+		comp:scanFenv(root)
+	end
 	if optLevel >= 1 then
 		comp:analyzeBuiltins(root)
+		comp:buildTableConstantMap(root)
 		comp:foldStat(root)
 		comp:predictShapes(root)
 	end
@@ -8294,7 +9782,7 @@ local function compileOrThrow(source, options)
 		end
 	end
 	local main = {
-		k = "Function", args = {}, vararg = true, body = root, functionDepth = 0, line = root.line, eline = root.eline,
+		k = "Function", args = {}, vararg = true, body = root, functionDepth = 0, line = 1, eline = root.eline,
 		hasNative = false,
 	}
 	local mainId = comp:compileFunction(main, mainFlags)
@@ -9058,8 +10546,7 @@ reg("SETTABLEN", function(raw, A, i, pc)
 		v = { t = "R", r = A, pc = pc, var = nil }, pc = pc, _rd = nil, _ef = nil }
 end)
 reg("NEWTABLE", function(raw, A, i, pc) return { t = "Table", items = {} }, EMPTY_RD end)
-reg("DUPTABLE", function(raw, A, i, pc)
-	local kv = sK[(raw // 65536) + 1]
+local function tableFromTemplate(kv)
 	local items
 	local anyPending = false
 	local tmpl = kv and kv.Value
@@ -9083,6 +10570,9 @@ reg("DUPTABLE", function(raw, A, i, pc)
 		sPendingTables[#sPendingTables + 1] = tbl
 	end
 	return tbl
+end
+reg("DUPTABLE", function(raw, A, i, pc)
+	return tableFromTemplate(sK[(raw // 65536) + 1])
 end)
 reg("SETLIST", function(raw, A, i, pc)
 	local B, C = (raw // 65536) % 256, raw // 16777216
@@ -9116,6 +10606,67 @@ local function nameCall(udata)
 end
 reg("NAMECALL", nameCall(false))
 reg("NAMECALLUDATA", nameCall(true))
+
+-- ===== Luau Classes (experimental bytecode version 100) =====
+-- Semantics follow VM/src/lvmexecute.cpp. Bytecode does not store private member
+-- names, so they are synthesized: instance fields _pfieldN, private methods _pmethodN.
+reg("NEWCLASS", function(raw, A, i, pc)
+	local B, C = (raw // 65536) % 256, raw // 16777216
+	local kv = sK[(sAuxs[i] or 0) + 1]
+	local shape = kv and kv.Type == LbcConstantClassShape and kv.Value or nil
+	local nameK = shape and sK[shape.ClassName + 1]
+	local args = { Kstr(nameK and nameK.Value or "Class") }
+	local rd = EMPTY_RD
+	local open = (C % 2) == 1
+	if B ~= 0xFF then
+		args[2] = { t = "R", r = B, pc = pc, var = nil }
+		rd = { B }
+	end
+	if open then
+		args[2] = args[2] or K_NIL()
+		args[3] = Kbool(true)
+	end
+	return { t = "Call", f = { t = "G", name = "class" }, a = args, multi = false }, rd
+end)
+reg("NEWCLASSMEMBER", function(raw, A, i, pc)
+	local B, C = (raw // 65536) % 256, raw // 16777216
+	local aux = sAuxs[i] or 0
+	local name
+	if B % 2 == 1 then name = "_pmethod" .. band(aux, 0xFF)
+	else name = kstring(aux) or ("member" .. aux) end
+	sNs = sNs + 1
+	sSt[sNs] = { k = "set", o = { t = "R", r = A, pc = pc, var = nil }, key = Kstr(name),
+		v = { t = "R", r = C, pc = pc, var = nil }, pc = pc, _rd = { A, C }, _ef = nil }
+end)
+reg("CONSTRUCT", function(raw, A, i, pc)
+	-- a table built from the template recorded in feedback slot AUX (LFT_CONSTRUCT)
+	local fb = (sProto.RawProto or sProto).Feedback
+	local slot = fb and fb[(sAuxs[i] or 0) + 1]
+	local kv = slot and slot.Pc and sK[slot.Pc + 1] or nil
+	return tableFromTemplate(kv)
+end)
+-- FINCONSTRUCT only decides at runtime whether the following CALL can be skipped
+reg("FINCONSTRUCT", function() end)
+reg("GETPRIVATEFIELD", function(raw, A, i, pc)
+	local B = (raw // 65536) % 256
+	local aux = sAuxs[i] or 0
+	local isStatic = band(rshift(aux, 8), 1) == 1
+	local name = (isStatic and "_pmethod" or "_pfield") .. band(aux, 0xFF)
+	if band(rshift(aux, 9), 1) == 1 then
+		sNs = sNs + 1
+		sSt[sNs] = { k = "ncdef", fnReg = A, selfReg = A + 1,
+			o = { t = "R", r = B, pc = pc, var = nil }, name = name, pc = pc, _rd = { B }, _ef = nil }
+		return
+	end
+	return { t = "Idx", o = { t = "R", r = B, pc = pc, var = nil }, k = Kstr(name) }, { B }
+end)
+reg("SETPRIVATEFIELD", function(raw, A, i, pc)
+	local B = (raw // 65536) % 256
+	sNs = sNs + 1
+	sSt[sNs] = { k = "set", o = { t = "R", r = B, pc = pc, var = nil },
+		key = Kstr("_pfield" .. band(sAuxs[i] or 0, 0xFF)),
+		v = { t = "R", r = A, pc = pc, var = nil }, pc = pc, _rd = { B, A }, _ef = nil }
+end)
 local function callHandler(raw, A, i, pc)
 	local B, C = (raw // 65536) % 256, raw // 16777216
 	local args
@@ -9345,7 +10896,9 @@ for name in pairs(NOPS) do
 	if H[id] == nil then H[id] = hNop end
 end
 H[OP_UNSUP] = function(raw, A, i, pc)
-	return { t = "Unsup", text = "unsupported opcode " .. tostring(sOps[i]) }
+	local doc = BytecodeUpdateStatus.Docs[sOps[i]]
+	local why = doc and doc.Desc and doc.Desc ~= "" and (" -- " .. doc.Desc:gsub("[%]\"\\]", "'"):sub(1, 100)) or ""
+	return { t = "Unsup", text = "unsupported opcode " .. tostring(sOps[i]) .. why }
 end
 for id = 1, OP_UNSUP do
 	if H[id] == nil then error("lift: opcode id " .. id .. " has no handler") end
@@ -13789,5 +15342,150 @@ function Disassembler.MCBToLuau(machineBytecode, appendRawBytecode, Options)
 	local bytecode = Disassembler.Decode(machineBytecode)
 	return Disassembler.BytecodeToLuau(bytecode, appendRawBytecode, Options)
 end
+
+-- ============================================================================
+-- DRIFT REPORT: what the automatic updater could NOT make correct.
+-- Disassembler.BytecodeUpdate.Drift lists everything that needs a human when
+-- Luau changes. Drift.Ok == true means nothing is known to be out of date.
+-- ============================================================================
+--[[do
+	local DOC_BASELINE = {
+		ADD = 2697829930,
+		ADDK = 3939348219,
+		AND = 3677292223,
+		ANDK = 2597755686,
+		BREAK = 2027996032,
+		CALL = 846920338,
+		CALLFB = 4249984461,
+		CAPTURE = 2378613068,
+		CLOSEUPVALS = 668592462,
+		CMPPROTO = 2940068325,
+		CONCAT = 182964581,
+		CONSTRUCT = 4219221892,
+		COVERAGE = 1477215190,
+		DIV = 2697829930,
+		DIVK = 3939348219,
+		DIVRK = 3079107043,
+		DUPCLOSURE = 875421026,
+		DUPTABLE = 940704529,
+		FASTCALL = 691819978,
+		FASTCALL1 = 1698201680,
+		FASTCALL2 = 2269410968,
+		FASTCALL2K = 369520473,
+		FASTCALL3 = 2111624531,
+		FASTPCALL = 1828893632,
+		FINCONSTRUCT = 3902040923,
+		FORGLOOP = 595108417,
+		FORGPREP = 4082745141,
+		FORGPREP_INEXT = 1713265335,
+		FORGPREP_NEXT = 650880844,
+		FORNLOOP = 1059799346,
+		FORNPREP = 1301245246,
+		GETGLOBAL = 1672546452,
+		GETIMPORT = 4240866114,
+		GETPRIVATEFIELD = 1804797560,
+		GETTABLE = 3289757427,
+		GETTABLEKS = 3551249584,
+		GETTABLEN = 820605906,
+		GETUDATAKS = 2056541308,
+		GETUPVAL = 817332982,
+		GETVARARGS = 760926544,
+		IDIV = 1229627818,
+		IDIVK = 1689846329,
+		JUMP = 4169027851,
+		JUMPBACK = 3240075839,
+		JUMPIF = 1172714887,
+		JUMPIFEQ = 4134679615,
+		JUMPIFLE = 4134679615,
+		JUMPIFLT = 4134679615,
+		JUMPIFNOT = 757666538,
+		JUMPIFNOTEQ = 4134679615,
+		JUMPIFNOTLE = 4134679615,
+		JUMPIFNOTLT = 4134679615,
+		JUMPX = 1551267095,
+		JUMPXEQKB = 67323634,
+		JUMPXEQKN = 3851552490,
+		JUMPXEQKNIL = 67323634,
+		JUMPXEQKS = 3851552490,
+		LENGTH = 4177947324,
+		LOADB = 2012309458,
+		LOADK = 3784529916,
+		LOADKX = 330550632,
+		LOADN = 3595154980,
+		LOADNIL = 829527526,
+		MINUS = 4177947324,
+		MOD = 2697829930,
+		MODK = 3939348219,
+		MOVE = 1989018155,
+		MUL = 2697829930,
+		MULK = 3939348219,
+		NAMECALL = 1357650709,
+		NAMECALLUDATA = 2056541308,
+		NATIVECALL = 999692213,
+		NEWCLASS = 1779194873,
+		NEWCLASSMEMBER = 3731952532,
+		NEWCLOSURE = 2988329921,
+		NEWTABLE = 742411280,
+		NOP = 1937236138,
+		NOT = 4177947324,
+		OR = 3677292223,
+		ORK = 2597755686,
+		POW = 2697829930,
+		POWK = 3939348219,
+		PREPVARARGS = 1012244642,
+		RETURN = 1997468009,
+		SETGLOBAL = 2804828197,
+		SETLIST = 3418779678,
+		SETPRIVATEFIELD = 2590920428,
+		SETTABLE = 347442741,
+		SETTABLEKS = 1878614770,
+		SETTABLEN = 1307713048,
+		SETUDATAKS = 2056541308,
+		SETUPVAL = 3916181756,
+		SUB = 2697829930,
+		SUBK = 3939348219,
+		SUBRK = 3079107043,
+	}
+	local S = BytecodeUpdateStatus
+	local drift = {
+		HeaderChecked = S.Applied,
+		NewOpcodes = S.AddedOpcodes or {},            -- decoded but semantics unreviewed
+		MissingDisassemblyHandlers = {},               -- disassembly falls back to generated handler
+		MissingLifterHandlers = {},                    -- decompiler prints a placeholder
+		ChangedOpcodeDocs = {},                        -- header description changed since handlers were written
+		AuxFlagMismatch = S.AuxMismatch or {},         -- instruction length may be wrong
+		UnknownConstantTypes = S.UnknownConstants or {}, -- constant decoding needs manual code
+		VersionsBeyondLoader = {},                     -- serialization format unverified
+		StaleBuiltins = S.StaleBuiltins or {},         -- builtins here that the header no longer lists
+	}
+	local seen, names = {}, {}
+	for _, t in pairs(OpTableVersionMap) do
+		for _, op in ipairs(t) do
+			if not seen[op.Name] then seen[op.Name] = true; names[#names + 1] = op.Name end
+		end
+	end
+	table.sort(names)
+	for _, name in ipairs(names) do
+		if not S.HandWritten[name] then drift.MissingDisassemblyHandlers[#drift.MissingDisassemblyHandlers + 1] = name end
+		if OPID[name] == nil then drift.MissingLifterHandlers[#drift.MissingLifterHandlers + 1] = name end
+		local fp, base = S.Fingerprints[name], DOC_BASELINE[name]
+		if fp ~= nil and base ~= nil and fp ~= base then drift.ChangedOpcodeDocs[#drift.ChangedOpcodeDocs + 1] = name end
+	end
+	for v = (S.LoaderVersionMax or LbcVersionMax) + 1, LbcVersionMax do
+		if v < 100 then drift.VersionsBeyondLoader[#drift.VersionsBeyondLoader + 1] = v end
+	end
+	drift.Ok = #drift.NewOpcodes == 0 and #drift.MissingDisassemblyHandlers == 0 and #drift.MissingLifterHandlers == 0
+		and #drift.ChangedOpcodeDocs == 0 and #drift.AuxFlagMismatch == 0 and #drift.UnknownConstantTypes == 0
+		and #drift.VersionsBeyondLoader == 0
+	S.Drift = drift
+	if not drift.Ok and not S.Quiet then
+		local parts = {}
+		for _, key in ipairs({ "NewOpcodes", "MissingDisassemblyHandlers", "MissingLifterHandlers", "ChangedOpcodeDocs",
+			"AuxFlagMismatch", "UnknownConstantTypes", "VersionsBeyondLoader" }) do
+			if #drift[key] > 0 then parts[#parts + 1] = key .. ": " .. table.concat(drift[key], ", ") end
+		end
+		pcall(warn or print, "[Decompiler] bytecode drift needs attention -> " .. table.concat(parts, " | "))
+	end
+end]]
 
 return Disassembler
