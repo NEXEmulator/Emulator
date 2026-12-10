@@ -1,20 +1,37 @@
---ai was used for optimization here
-local Converter={NEX_Version="1.0.2",ReferentPrefix="NEX"}local b32=bit32
-local spack,sunpack=string.pack,string.unpack
-local tconc,tcreat,tsort,tunpack=table.concat,table.create,table.sort,table.unpack
-local mfloor,mabs,mceil,mmin=math.floor,math.abs,math.ceil,math.min
-local HUGE=math.huge
-local schar,sfmt,sfind,ssub,sbyte=string.char,string.format,string.find,string.sub,string.byte
-local srep=string.rep
-local b32rsh,b32band,b32bor,b32lsh=b32.rshift,b32.band,b32.bor,b32.lshift
-local pairs,ipairs,next,pcall,type,tonumber,tostring=pairs,ipairs,next,pcall,type,tonumber,tostring
+-- creator @secmentation/@secment
+-- helper @sanctumuser
+local Converter={NexVersion="1.0.3",ReferentPrefix="NEX"}
+local Crypt=crypt
+local Pairs,IPairs,Next,PCall,Type,ToNumber,ToString=pairs,ipairs,next,pcall,type,tonumber,tostring
+local Assert,Error=assert,error
+local SPack,SUnpack=string.pack,string.unpack
+local TConcat,TCreate,TSort,TFreeze=table.concat,table.create,table.sort,table.freeze
+local MFloor,MAbs,MCeil,MMin=math.floor,math.abs,math.ceil,math.min
+local Huge=math.huge
+local SChar,SFmt,SFind,SSub,SByte,SRep=string.char,string.format,string.find,string.sub,string.byte,string.rep
+local Rsh,BAnd,BOr,LSh=bit32.rshift,bit32.band,bit32.bor,bit32.lshift
+local BufCreate,BufFromString,BufToString,BufCopy=buffer.create,buffer.fromstring,buffer.tostring,buffer.copy
+local BufReadString,BufWriteString=buffer.readstring,buffer.writestring
+local ReadU8,ReadU16,ReadU32,ReadF32=buffer.readu8,buffer.readu16,buffer.readu32,buffer.readf32
+local WriteU8,WriteU32,WriteF32=buffer.writeu8,buffer.writeu32,buffer.writef32
 local HttpService=game:GetService("HttpService")
 local EncodingService=game:GetService("EncodingService")
-local chr=tcreat(256)for _i=0,255 do chr[_i]=schar(_i)end
-local function newBlobKey()local g=HttpService:GenerateGUID(false):gsub("-","")local b=tcreat(16)for i=1,16 do b[i]=schar(tonumber(g:sub(i*2-1,i*2),16))end
-return tconc(b)end
--- CONTENT_PROPS: used in BinaryToXML to know which SharedString slots hold asset URIs
-local CONTENT_PROPS={
+local Chr=TCreate(256)
+local Base64Encode=crypt.base64encode
+local Base64Decode=crypt.base64decode
+local Hash=crypt.hash
+
+for I=0,255 do Chr[I]=SChar(I) end
+
+local function HexToBytes(Hex)
+	return (Hex:gsub("%x%x",function(Pair) return SChar(ToNumber(Pair,16)) end))
+end
+
+local function NewBlobKey(Blob)
+	return HexToBytes(Hash(Blob,"md5"))
+end
+
+local ContentProps={
 	SoundId=true,Image=true,HoverImage=true,PressedImage=true,
 	Texture=true,LinkedSource=true,MeshId=true,TextureId=true,TextureID=true,
 	SkyboxBk=true,SkyboxDn=true,SkyboxFt=true,SkyboxLf=true,SkyboxRt=true,SkyboxUp=true,
@@ -23,7 +40,6 @@ local CONTENT_PROPS={
 	VideoSource=true,AssetId=true,
 	EmissiveMaskContent=true,ColorMaskContent=true,MetalnessContent=true,
 	RoughnessContent=true,NormalContent=true,
-	-- extended
 	Video=true,Asset=true,
 	ColorMap=true,MetalnessMap=true,RoughnessMap=true,
 	CageMeshId=true,ReferenceMeshId=true,
@@ -34,22 +50,16 @@ local CONTENT_PROPS={
 	Face=true,GraphicTShirt=true,
 }
 
-local BINARY_STRING_PROPS={
+local BinaryStringProps={
 	AttributesSerialize=true,Tags=true,PhysicsData=true,PhysicsGrid=true,
 	LevelOfDetailData=true,TerrainColors=true,TerrainMaterialColors=true,
 	SmoothGrid=true,ClusterGrid=true,CollisionGroupData=true,
 	MaterialColors=true,HiddenServices=true,VisibleServices=true,
 }
 
-local NETASSET_PROPS={SolidMeshHolder=true}
+local NetAssetProps={SolidMeshHolder=true}
 
--- SERVICE_CLASSES: Roblox classes tagged "Service" in the official reflection database.
--- This is structural instance metadata (which classes are root-level singleton services),
--- not a property-type guess. The XML format has no field for this at all (a service Item
--- looks identical to any other Item), so XMLToBinary has no way to recover it except by
--- knowing the Roblox class hierarchy. Without this, services round-trip through binary as
--- ordinary non-service instances, which is what caused the duplicated-services/empty-Workspace bug.
-local SERVICE_CLASSES={
+local ServiceClasses={
 	AccountService=true,AchievementService=true,ActivityHistoryEventService=true,AdService=true,AnalyticsService=true,
 	AnimationClipProvider=true,AnimationFromVideoCreatorService=true,AnimationFromVideoCreatorStudioService=true,
 	AnnotationsService=true,AppAgeSignalsService=true,AppLifecycleObserverService=true,AppRatingPromptService=true,
@@ -120,1292 +130,2071 @@ local SERVICE_CLASSES={
 	Workspace=true,WrapDeformMeshProvider=true,
 }
 
-local function lz4Decompress(src,uncompSize)local out=tcreat(uncompSize+64,0)local si=1
-local oi=1
-local slen=#src
-while si<=slen do
-local tok=sbyte(src,si);si+=1
-local ll=b32rsh(tok,4)if ll==15 then
-repeat
-local e=sbyte(src,si)or 0;si+=1;ll+=e
-until e~=255
-end
-local si_end=si+ll-1
-while si<=si_end do
-out[oi]=sbyte(src,si);oi+=1;si+=1
-end
-if si>slen then break end
-local b0=sbyte(src,si)or 0;si+=1
-local b1=sbyte(src,si)or 0;si+=1
-local offset=b0+b1*256
-if offset==0 then break end
-local ml=b32band(tok,0xF)+4
-if b32band(tok,0xF)==15 then
-repeat
-local e=sbyte(src,si)or 0;si+=1;ml+=e
-until e~=255
-end
-local ms=oi-offset
-for _=1,ml do
-out[oi]=(ms>=1)and(out[ms]or 0)or 0;oi+=1;ms+=1
-end
-end
-local BATCH=4096
-local rc=0
-local r=tcreat(mceil((oi-1)/BATCH))for i=1,oi-1,BATCH do
-rc+=1;r[rc]=schar(tunpack(out,i,mmin(i+BATCH-1,oi-1)))end
-return tconc(r)end
-local function lz4Compress(src)local n=#src
-if n==0 then return "\x00" end
-local limit=n-12
-local htBits=16
-while htBits<20 and b32lsh(1,htBits)<n do htBits+=1 end
-local HTSIZE=b32lsh(1,htBits)local htShift=32-htBits
-local M=2654435761
-local ht=tcreat(HTSIZE,0)local prev=tcreat(n+1,0)local MAX_DEPTH=16
-local oc=0;local out={}local anchor=1
-local ip=1
-local function hash4(b0,b1,b2,b3)local lo=b32band((b0+b1*256)*M,0xFFFFFFFF)local hi=b32band((b2+b3*256)*M,0xFFFFFFFF)return b32rsh(b32band(lo+b32lsh(hi,16),0xFFFFFFFF),htShift)+1
-end
-while ip<=limit do
-local b0,b1,b2,b3=sbyte(src,ip,ip+3)local h=hash4(b0,b1,b2,b3)prev[ip]=ht[h];ht[h]=ip
-local best_ml=3;local best_ref=0
-local maxMl=n-4-ip
-local pos=prev[ip];local depth=0
-while pos>0 and depth<MAX_DEPTH do
-if ip-pos>65535 then break end
-local r0,r1,r2,r3=sbyte(src,pos,pos+3)if r0==b0 and r1==b1 and r2==b2 and r3==b3 then
-local ml=4
-while ml+8<=maxMl and ssub(src,ip+ml,ip+ml+7)==ssub(src,pos+ml,pos+ml+7)do ml+=8 end
-while ml<maxMl and sbyte(src,ip+ml)==sbyte(src,pos+ml)do ml+=1 end
-if ml>best_ml then
-best_ml=ml;best_ref=pos
-if ml>=maxMl then break end
-end
-end
-pos=prev[pos];depth+=1
-end
-if best_ref>0 then
-local ll=ip-anchor;local ml4=best_ml-4;local offset=ip-best_ref
-oc+=1;out[oc]=schar(mmin(ll,15)*16+mmin(ml4,15))if ll>=15 then
-local r=ll-15
-while r>=255 do oc+=1;out[oc]="\xff";r-=255 end
-oc+=1;out[oc]=schar(r)end
-if ll>0 then oc+=1;out[oc]=ssub(src,anchor,ip-1)end
-oc+=1;out[oc]=schar(offset%256)oc+=1;out[oc]=schar(mfloor(offset/256))if ml4>=15 then
-local r=ml4-15
-while r>=255 do oc+=1;out[oc]="\xff";r-=255 end
-oc+=1;out[oc]=schar(r)end
-ip=ip+best_ml;anchor=ip
-else
-ip+=1
-end
-end
-local ll=n-anchor+1
-oc+=1;out[oc]=schar(mmin(ll,15)*16)if ll>=15 then
-local r=ll-15
-while r>=255 do oc+=1;out[oc]="\xff";r-=255 end
-oc+=1;out[oc]=schar(r)end
-oc+=1;out[oc]=ssub(src,anchor,n)return tconc(out,"",1,oc)end
-local ZSTD_MAGIC="\x28\xb5\x2f\xfd"
-local function zstdDecompress(src)
-return buffer.tostring(EncodingService:DecompressBuffer(buffer.fromstring(src),Enum.CompressionAlgorithm.Zstd))end
-local b64chars="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-local b64enc={};for i=0,63 do b64enc[i]=ssub(b64chars,i+1,i+1)end
-local b64dec={};for i=0,63 do b64dec[sbyte(b64chars,i+1)]=i end
-local function base64Encode(s)local n=#s
-local oc=0;local out=tcreat(mceil(n/3)*4)for i=1,n,3 do
-local a=sbyte(s,i)or 0
-local b=sbyte(s,i+1)or 0
-local c=sbyte(s,i+2)or 0
-local v=a*65536+b*256+c
-oc+=1;out[oc]=b64enc[b32rsh(v,18)]oc+=1;out[oc]=b64enc[b32band(b32rsh(v,12),63)]oc+=1;out[oc]=i+1<=n and b64enc[b32band(b32rsh(v,6),63)]or "="
-oc+=1;out[oc]=i+2<=n and b64enc[b32band(v,63)]or "="
-end
-return tconc(out)end
-local function base64Decode(s)if sfind(s,"[^A-Za-z0-9+/=]")then s=s:gsub("[^A-Za-z0-9+/=]","")end;local n=#s
-local oc=0;local out=tcreat(mceil(n/4)*3)local i=1
-while i<=n do
-local a=b64dec[sbyte(s,i)]or 0;i+=1
-local b=b64dec[sbyte(s,i)]or 0;i+=1
-local c=b64dec[sbyte(s,i)]or 0;i+=1
-local d=b64dec[sbyte(s,i)]or 0;i+=1
-local v=a*262144+b*4096+c*64+d
-oc+=1;out[oc]=schar(b32rsh(v,16))if sbyte(s,i-2)~=61 then oc+=1;out[oc]=schar(b32band(b32rsh(v,8),255))end
-if sbyte(s,i-1)~=61 then oc+=1;out[oc]=schar(b32band(v,255))end
-end
-return tconc(out)end
-local function zstdCompress(src)
--- Use HttpService:JSONEncode on a buffer to invoke Roblox's internal zstd
--- serialization path -- the same one used to write binary RBXM chunks.
--- EncodingService:CompressBuffer goes through a different code path with
--- different tuning and produces different compressed bytes.
--- JSONEncode emits {"zbase64":"<b64>"} when the buffer is large enough to
--- benefit from compression; for very small inputs it emits {"base64":"<b64>"}
--- (uncompressed), in which case we fall back to EncodingService.
-local buf=buffer.fromstring(src)
-local encoded=HttpService:JSONEncode(buf)
-local zB64=encoded:match('"zbase64":"(.-)"')
-if zB64 then return base64Decode(zB64)end
-return buffer.tostring(EncodingService:CompressBuffer(buf,Enum.CompressionAlgorithm.Zstd,3))end
-local function zzDec(v)return b32band(v,1)==0 and b32rsh(v,1)or-(b32rsh(v,1)+1)end
-local function zzEnc(v)return v>=0 and v*2 or-v*2-1 end
-local function deinterleaveU32(data,n)local out=tcreat(n)local n2,n3=n*2,n*3
-for i=1,n do
-out[i]=sbyte(data,i)*0x1000000+sbyte(data,n+i)*0x10000+sbyte(data,n2+i)*0x100+sbyte(data,n3+i)end
-return out
-end
-local function interleaveU32(vals)local n=#vals
-local n2,n3=n*2,n*3
-local out=tcreat(n*4)for i=1,n do
-local r=(vals[i]or 0)%0x100000000
-out[i]=chr[b32rsh(r,24)]out[n+i]=chr[b32band(b32rsh(r,16),255)]out[n2+i]=chr[b32band(b32rsh(r,8),255)]out[n3+i]=chr[b32band(r,255)]end
-return tconc(out)end
-local function deinterleaveI32(data,n)local out=tcreat(n)local n2,n3=n*2,n*3
-for i=1,n do
-local raw=sbyte(data,i)*0x1000000+sbyte(data,n+i)*0x10000+sbyte(data,n2+i)*0x100+sbyte(data,n3+i)out[i]=zzDec(raw)end
-return out
-end
-local function interleaveI32(vals)local n=#vals
-local n2,n3=n*2,n*3
-local out=tcreat(n*4)for i=1,n do
-local r=zzEnc(vals[i])%0x100000000
-out[i]=chr[b32rsh(r,24)]out[n+i]=chr[b32band(b32rsh(r,16),255)]out[n2+i]=chr[b32band(b32rsh(r,8),255)]out[n3+i]=chr[b32band(r,255)]end
-return tconc(out)end
-local function deinterleaveRef(data,n)local out=tcreat(n)local n2,n3=n*2,n*3
-local acc=0
-for i=1,n do
-local raw=sbyte(data,i)*0x1000000+sbyte(data,n+i)*0x10000+sbyte(data,n2+i)*0x100+sbyte(data,n3+i)acc+=zzDec(raw);out[i]=acc
-end
-return out
-end
-local deinterleaveParentRef=deinterleaveRef
-local function interleaveRef(refs)local n=#refs
-local deltas=tcreat(n)local prev=0
-for i=1,n do local v=refs[i];deltas[i]=v-prev;prev=v end
-return interleaveI32(deltas)end
-local interleaveParentRef=interleaveRef
-local function deinterleaveF32(data,n)local out=tcreat(n)local n2,n3=n*2,n*3
-for i=1,n do
-local raw=sbyte(data,i)*0x1000000+sbyte(data,n+i)*0x10000+sbyte(data,n2+i)*0x100+sbyte(data,n3+i)local bits=b32bor(b32rsh(raw,1),b32lsh(b32band(raw,1),31))out[i]=(sunpack(">f",schar(b32rsh(bits,24)%256,b32rsh(bits,16)%256,b32rsh(bits,8)%256,bits%256)))end
-return out
-end
-local function interleaveF32(vals)local n=#vals
-local n2,n3=n*2,n*3
-local out=tcreat(n*4)for i=1,n do
-local b0,b1,b2,b3=sbyte(spack(">f",vals[i]),1,4)local bits=b0*0x1000000+b1*0x10000+b2*0x100+b3
-local raw=b32bor(b32lsh(bits,1),b32rsh(bits,31))%0x100000000
-out[i]=chr[b32rsh(raw,24)]out[n+i]=chr[b32band(b32rsh(raw,16),255)]out[n2+i]=chr[b32band(b32rsh(raw,8),255)]out[n3+i]=chr[b32band(raw,255)]end
-return tconc(out)end
-local RBX_MAGIC="<roblox!\x89\xFF\x0D\x0A\x1A\x0A\x00\x00"
-local function makeChunk(name,payload,useZstd)local n=#payload
-local compressed=useZstd and zstdCompress(payload)or lz4Compress(payload)if#compressed<n then
-return name..spack("<I4",#compressed)..spack("<I4",n)..spack("<I4",0)..compressed
-end
-return name..spack("<I4",0)..spack("<I4",n)..spack("<I4",0)..payload
-end
-local CF_IDENTITY={1,0,0,0,1,0,0,0,1}local CF_SPECIAL={[0x02]={1,0,0,0,1,0,0,0,1},[0x03]={1,0,0,0,0,-1,0,1,0},[0x05]={1,0,0,0,-1,0,0,0,-1},[0x06]={1,0,0,0,0,1,0,-1,0},[0x07]={0,1,0,1,0,0,0,0,-1},[0x09]={0,0,1,1,0,0,0,1,0},[0x0A]={0,-1,0,1,0,0,0,0,1},[0x0C]={0,0,-1,1,0,0,0,-1,0},[0x0D]={0,1,0,0,0,1,1,0,0},[0x0E]={0,0,-1,0,1,0,1,0,0},[0x10]={0,-1,0,0,0,-1,1,0,0},[0x11]={0,0,1,0,-1,0,1,0,0},[0x14]={-1,0,0,0,1,0,0,0,-1},[0x15]={-1,0,0,0,0,1,0,1,0},[0x17]={-1,0,0,0,-1,0,0,0,1},[0x18]={-1,0,0,0,0,-1,0,-1,0},[0x19]={0,1,0,-1,0,0,0,0,1},[0x1B]={0,0,-1,-1,0,0,0,1,0},[0x1C]={0,-1,0,-1,0,0,0,0,-1},[0x1E]={0,0,1,-1,0,0,0,-1,0},[0x1F]={0,1,0,0,0,-1,-1,0,0},[0x20]={0,0,1,0,1,0,-1,0,0},[0x22]={0,-1,0,0,0,1,-1,0,0},[0x23]={0,0,-1,0,-1,0,-1,0,0},}local CF_SPECIAL_LOOKUP={}do
-local function key(r)return sfmt("%d%d%d%d%d%d%d%d%d",r[1],r[2],r[3],r[4],r[5],r[6],r[7],r[8],r[9])end
-for id,r in pairs(CF_SPECIAL)do CF_SPECIAL_LOOKUP[key(r)]=id end
-end
-local function findCFSpecial(r)local r1,r2,r3,r4,r5,r6,r7,r8,r9=r[1]or 0,r[2]or 0,r[3]or 0,r[4]or 0,r[5]or 0,r[6]or 0,r[7]or 0,r[8]or 0,r[9]or 0
-local ri1,ri2,ri3,ri4,ri5,ri6,ri7,ri8,ri9=mfloor(r1+0.5),mfloor(r2+0.5),mfloor(r3+0.5),mfloor(r4+0.5),mfloor(r5+0.5),mfloor(r6+0.5),mfloor(r7+0.5),mfloor(r8+0.5),mfloor(r9+0.5)
-if mabs(r1-ri1)>1e-4 or mabs(r2-ri2)>1e-4 or mabs(r3-ri3)>1e-4 or mabs(r4-ri4)>1e-4 or mabs(r5-ri5)>1e-4 or mabs(r6-ri6)>1e-4 or mabs(r7-ri7)>1e-4 or mabs(r8-ri8)>1e-4 or mabs(r9-ri9)>1e-4 then return nil end
-return CF_SPECIAL_LOOKUP[sfmt("%d%d%d%d%d%d%d%d%d",ri1,ri2,ri3,ri4,ri5,ri6,ri7,ri8,ri9)]
-end
-local function xmlUnescape(s)return(s:gsub("&amp;","&"):gsub("&lt;","<"):gsub("&gt;",">"):gsub("&quot;",'"'):gsub("&apos;","'"))end
-local function xmlEscape(s)return(tostring(s):gsub("&","&amp;"):gsub("<","&lt;"):gsub(">","&gt;"))end
-local function safeF(v)if type(v)~="number" or v~=v or mabs(v)==HUGE then return "0" end
-return sfmt("%.9g",v)end
-local PropType={}PropType[0x01]={name="String",readBin=function(data,n)local out=tcreat(n);local p=1
-for i=1,n do
-local len,np=sunpack("<I4",data,p);p=np
-out[i]=ssub(data,p,p+len-1);p+=len
-end;return out
-end,writeBin=function(vals)local n=#vals;local pc=0;local parts=tcreat(n*2)for i=1,n do local v=vals[i]pc+=1;parts[pc]=spack("<I4",#v)pc+=1;parts[pc]=v
-end;return tconc(parts)end,xmlTag="string",readXml=function(s)return s end,writeXml=function(v)return tostring(v)end,}PropType[0x02]={name="Bool",readBin=function(data,n)local out=tcreat(n)for i=1,n do out[i]=sbyte(data,i)~=0 end;return out
-end,writeBin=function(vals)local n=#vals;local out=tcreat(n)for i=1,n do out[i]=chr[vals[i]and 1 or 0]end
-return tconc(out)end,xmlTag="bool",readXml=function(s)return s=="true" end,writeXml=function(v)return v and "true" or "false" end,}PropType[0x03]={name="Int",readBin=function(data,n)return deinterleaveI32(data,n)end,writeBin=function(vals)return interleaveI32(vals)end,xmlTag="int",readXml=function(s)return tonumber(s)or 0 end,writeXml=function(v)return tostring(mfloor(v or 0))end,}PropType[0x04]={name="Float",readBin=function(data,n)return deinterleaveF32(data,n)end,writeBin=function(vals)return interleaveF32(vals)end,xmlTag="float",readXml=function(s)return tonumber(s)or 0 end,writeXml=function(v)return safeF(v)end,}PropType[0x05]={name="Double",readBin=function(data,n)local out=tcreat(n);local p=1
-for i=1,n do out[i],p=sunpack("<d",data,p)end;return out
-end,writeBin=function(vals)local n=#vals;local pc=0;local parts=tcreat(n)for i=1,n do pc+=1;parts[pc]=spack("<d",vals[i])end
-return tconc(parts)end,xmlTag="double",readXml=function(s)return tonumber(s)or 0 end,writeXml=function(v)return sfmt("%.17g",v)end,}PropType[0x06]={name="UDim",readBin=function(data,n)local sc=deinterleaveF32(ssub(data,1,n*4),n)local of=deinterleaveI32(ssub(data,n*4+1),n)local out=tcreat(n)for i=1,n do out[i]={scale=sc[i],offset=of[i]}end;return out
-end,writeBin=function(vals)local n=#vals;local sc=tcreat(n);local of=tcreat(n)for i=1,n do sc[i]=vals[i].scale;of[i]=vals[i].offset end
-return interleaveF32(sc)..interleaveI32(of)end,xmlTag="UDim",readXml=function(_,sub)return{scale=tonumber(sub.S or"0"),offset=tonumber(sub.O or"0")}end,writeXml=function(v)return sfmt("<S>%g</S><O>%d</O>",v.scale,v.offset)end,}PropType[0x07]={name="UDim2",readBin=function(data,n)local xs=deinterleaveF32(ssub(data,1,n*4),n)local ys=deinterleaveF32(ssub(data,n*4+1,n*8),n)local xo=deinterleaveI32(ssub(data,n*8+1,n*12),n)local yo=deinterleaveI32(ssub(data,n*12+1),n)local out=tcreat(n)for i=1,n do out[i]={xScale=xs[i],yScale=ys[i],xOffset=xo[i],yOffset=yo[i]}end
-return out
-end,writeBin=function(vals)local n=#vals
-local xs=tcreat(n);local ys=tcreat(n);local xo=tcreat(n);local yo=tcreat(n)for i=1,n do local v=vals[i];xs[i]=v.xScale;ys[i]=v.yScale;xo[i]=v.xOffset;yo[i]=v.yOffset end
-return interleaveF32(xs)..interleaveF32(ys)..interleaveI32(xo)..interleaveI32(yo)end,xmlTag="UDim2",readXml=function(_,sub)return{xScale=tonumber(sub.XS or"0"),xOffset=tonumber(sub.XO or"0"),yScale=tonumber(sub.YS or"0"),yOffset=tonumber(sub.YO or"0")}end,writeXml=function(v)return sfmt("<XS>%g</XS><XO>%d</XO><YS>%g</YS><YO>%d</YO>",v.xScale,v.xOffset,v.yScale,v.yOffset)end,}PropType[0x08]={name="Ray",readBin=function(data,n)local out=tcreat(n);local p=1
-for i=1,n do
-local ox,oy,oz,dx,dy,dz
-ox,p=sunpack("<f",data,p);oy,p=sunpack("<f",data,p);oz,p=sunpack("<f",data,p)dx,p=sunpack("<f",data,p);dy,p=sunpack("<f",data,p);dz,p=sunpack("<f",data,p)out[i]={ox=ox,oy=oy,oz=oz,dx=dx,dy=dy,dz=dz}end;return out
-end,writeBin=function(vals)local n=#vals;local pc=0;local parts=tcreat(n)for i=1,n do local v=vals[i]pc+=1;parts[pc]=spack("<ffffff",v.ox,v.oy,v.oz,v.dx,v.dy,v.dz)end;return tconc(parts)end,xmlTag="Ray",readXml=function(_,sub)local o=type(sub.origin)=="table" and sub.origin or{}local d=type(sub.direction)=="table" and sub.direction or{}return{ox=tonumber(o.X or"0"),oy=tonumber(o.Y or"0"),oz=tonumber(o.Z or"0"),dx=tonumber(d.X or"0"),dy=tonumber(d.Y or"0"),dz=tonumber(d.Z or"0")}end,writeXml=function(v)return sfmt("<origin><X>%g</X><Y>%g</Y><Z>%g</Z></origin><direction><X>%g</X><Y>%g</Y><Z>%g</Z></direction>",v.ox,v.oy,v.oz,v.dx,v.dy,v.dz)end,}PropType[0x09]={name="Faces",readBin=function(data,n)local out=tcreat(n);for i=1,n do out[i]=sbyte(data,i)end;return out
-end,writeBin=function(vals)local n=#vals;local out=tcreat(n)for i=1,n do out[i]=chr[(vals[i]or 0)%256]end;return tconc(out)end,xmlTag="Faces",readXml=function(_,sub)local v=0
-if sub.Right=="true" then v+=1 end;if sub.Top=="true" then v+=2 end
-if sub.Back=="true" then v+=4 end;if sub.Left=="true" then v+=8 end
-if sub.Bottom=="true" then v+=16 end;if sub.Front=="true" then v+=32 end
-return v
-end,writeXml=function(v)local function b(m)return b32band(v,m)~=0 and "true" or "false" end
-return sfmt("<Right>%s</Right><Top>%s</Top><Back>%s</Back><Left>%s</Left><Bottom>%s</Bottom><Front>%s</Front>",b(1),b(2),b(4),b(8),b(16),b(32))end,}PropType[0x0A]={name="Axes",readBin=function(data,n)local out=tcreat(n);for i=1,n do out[i]=sbyte(data,i)end;return out
-end,writeBin=function(vals)local n=#vals;local out=tcreat(n)for i=1,n do out[i]=chr[(vals[i]or 0)%256]end;return tconc(out)end,xmlTag="Axes",readXml=function(_,sub)local v=0
-if sub.X=="true" then v+=4 end
-if sub.Y=="true" then v+=2 end
-if sub.Z=="true" then v+=1 end
-return v
-end,writeXml=function(v)local function b(m)return b32band(v,m)~=0 and "true" or "false" end
-return sfmt("<X>%s</X><Y>%s</Y><Z>%s</Z>",b(4),b(2),b(1))end,}PropType[0x0B]={name="BrickColor",readBin=function(data,n)return deinterleaveU32(data,n)end,writeBin=function(vals)return interleaveU32(vals)end,xmlTag="BrickColor",readXml=function(s)return tonumber(s)or 0 end,writeXml=function(v)return tostring(mfloor(v or 0))end,}PropType[0x0C]={name="Color3",readBin=function(data,n)local rs=deinterleaveF32(ssub(data,1,n*4),n)local gs=deinterleaveF32(ssub(data,n*4+1,n*8),n)local bs=deinterleaveF32(ssub(data,n*8+1),n)local out=tcreat(n)for i=1,n do out[i]={r=rs[i],g=gs[i],b=bs[i]}end;return out
-end,writeBin=function(vals)local n=#vals;local rs=tcreat(n);local gs=tcreat(n);local bs=tcreat(n)for i=1,n do local v=vals[i];rs[i]=v.r;gs[i]=v.g;bs[i]=v.b end
-return interleaveF32(rs)..interleaveF32(gs)..interleaveF32(bs)end,xmlTag="Color3",readXml=function(s,sub)if sub and sub.R then
-return{r=tonumber(sub.R or"0"),g=tonumber(sub.G or"0"),b=tonumber(sub.B or"0")}end
-local packed=tonumber(s)or 0
-return{r=b32band(b32rsh(packed,16),0xFF)/255,g=b32band(b32rsh(packed,8),0xFF)/255,b=b32band(packed,0xFF)/255}end,writeXml=function(v)return sfmt("<R>%.9g</R><G>%.9g</G><B>%.9g</B>",v.r,v.g,v.b)end,}PropType[0x0D]={name="Vector2",readBin=function(data,n)local xs=deinterleaveF32(ssub(data,1,n*4),n)local ys=deinterleaveF32(ssub(data,n*4+1),n)local out=tcreat(n)for i=1,n do out[i]={x=xs[i],y=ys[i]}end;return out
-end,writeBin=function(vals)local n=#vals;local xs=tcreat(n);local ys=tcreat(n)for i=1,n do xs[i]=vals[i].x;ys[i]=vals[i].y end
-return interleaveF32(xs)..interleaveF32(ys)end,xmlTag="Vector2",readXml=function(_,sub)return{x=tonumber(sub.X or"0"),y=tonumber(sub.Y or"0")}end,writeXml=function(v)return sfmt("<X>%.9g</X><Y>%.9g</Y>",v.x,v.y)end,}PropType[0x0E]={name="Vector3",readBin=function(data,n)local xs=deinterleaveF32(ssub(data,1,n*4),n)local ys=deinterleaveF32(ssub(data,n*4+1,n*8),n)local zs=deinterleaveF32(ssub(data,n*8+1),n)local out=tcreat(n)for i=1,n do out[i]={x=xs[i],y=ys[i],z=zs[i]}end;return out
-end,writeBin=function(vals)local n=#vals;local xs=tcreat(n);local ys=tcreat(n);local zs=tcreat(n)for i=1,n do local v=vals[i];xs[i]=v.x;ys[i]=v.y;zs[i]=v.z end
-return interleaveF32(xs)..interleaveF32(ys)..interleaveF32(zs)end,xmlTag="Vector3",readXml=function(_,sub)return{x=tonumber(sub.X or"0"),y=tonumber(sub.Y or"0"),z=tonumber(sub.Z or"0")}end,writeXml=function(v)return "<X>"..safeF(v.x).."</X><Y>"..safeF(v.y).."</Y><Z>"..safeF(v.z).."</Z>"
-end,}PropType[0x10]={name="CFrame",readBin=function(data,n)local p=1
-local rotations=tcreat(n)for i=1,n do
-local spec=sbyte(data,p);p+=1
-if spec==0 then
-local r=tcreat(9)for j=1,9 do r[j],p=sunpack("<f",data,p)end
-rotations[i]=r
-else
-rotations[i]=CF_SPECIAL[spec]or CF_IDENTITY
-end
-end
-local posData=ssub(data,p)local xs=deinterleaveF32(ssub(posData,1,n*4),n)local ys=deinterleaveF32(ssub(posData,n*4+1,n*8),n)local zs=deinterleaveF32(ssub(posData,n*8+1),n)local out=tcreat(n)for i=1,n do out[i]={r=rotations[i],x=xs[i],y=ys[i],z=zs[i]}end
-return out
-end,writeBin=function(vals)local n=#vals
-local pc=0;local perInst=tcreat(n)local xs=tcreat(n);local ys=tcreat(n);local zs=tcreat(n)for i=1,n do
-local v=vals[i];local r=v.r or CF_IDENTITY
-local specId=findCFSpecial(r)if specId then
-pc+=1;perInst[pc]=schar(specId)else
-local rp=tcreat(10);rp[1]="\x00"
-for j=1,9 do rp[j+1]=spack("<f",r[j]or 0)end
-pc+=1;perInst[pc]=tconc(rp)end
-xs[i]=v.x or 0;ys[i]=v.y or 0;zs[i]=v.z or 0
-end
-return tconc(perInst,"",1,pc)..interleaveF32(xs)..interleaveF32(ys)..interleaveF32(zs)end,xmlTag="CoordinateFrame",readXml=function(_,sub)return{x=tonumber(sub.X or"0"),y=tonumber(sub.Y or"0"),z=tonumber(sub.Z or"0"),r={tonumber(sub.R00 or"1"),tonumber(sub.R01 or"0"),tonumber(sub.R02 or"0"),tonumber(sub.R10 or"0"),tonumber(sub.R11 or"1"),tonumber(sub.R12 or"0"),tonumber(sub.R20 or"0"),tonumber(sub.R21 or"0"),tonumber(sub.R22 or"1")},}end,writeXml=function(v)local r=v.r or CF_IDENTITY
-return "<X>"..safeF(v.x).."</X><Y>"..safeF(v.y).."</Y><Z>"..safeF(v.z).."</Z>".."<R00>"..safeF(r[1]).."</R00><R01>"..safeF(r[2]).."</R01><R02>"..safeF(r[3]).."</R02>".."<R10>"..safeF(r[4]).."</R10><R11>"..safeF(r[5]).."</R11><R12>"..safeF(r[6]).."</R12>".."<R20>"..safeF(r[7]).."</R20><R21>"..safeF(r[8]).."</R21><R22>"..safeF(r[9]).."</R22>"
-end,}PropType[0x12]={name="Enum",readBin=function(data,n)return deinterleaveU32(data,n)end,writeBin=function(vals)return interleaveU32(vals)end,xmlTag="token",readXml=function(s)return tonumber(s)or 0 end,writeXml=function(v)return tostring(mfloor(v or 0))end,}PropType[0x13]={name="Referent",readBin=function(data,n)return deinterleaveRef(data,n)end,writeBin=function(vals)return interleaveRef(vals)end,xmlTag="Ref",readXml=function(s)if not s or s=="null" or s=="" then return-1 end
-return tonumber(s)or-1
-end,writeXml=function(v)return(not v or v==-1 or v<0)and "null" or(Converter.ReferentPrefix..tostring(v))end,}PropType[0x14]={name="Vector3int16",readBin=function(data,n)local out=tcreat(n);local p=1
-for i=1,n do
-local x,y,z
-x,p=sunpack("<i2",data,p);y,p=sunpack("<i2",data,p);z,p=sunpack("<i2",data,p)out[i]={x=x,y=y,z=z}end;return out
-end,writeBin=function(vals)local n=#vals;local pc=0;local parts=tcreat(n)for i=1,n do local v=vals[i]pc+=1;parts[pc]=spack("<i2i2i2",v.x or 0,v.y or 0,v.z or 0)end;return tconc(parts)end,xmlTag="Vector3int16",readXml=function(_,sub)return{x=tonumber(sub.X or"0"),y=tonumber(sub.Y or"0"),z=tonumber(sub.Z or"0")}end,writeXml=function(v)return sfmt("<X>%d</X><Y>%d</Y><Z>%d</Z>",v.x,v.y,v.z)end,}PropType[0x15]={name="NumberSequence",readBin=function(data,n)local out=tcreat(n);local p=1
-for i=1,n do
-local count,np=sunpack("<I4",data,p);p=np
-local kps=tcreat(count)for j=1,count do
-local t,v,e
-t,p=sunpack("<f",data,p);v,p=sunpack("<f",data,p);e,p=sunpack("<f",data,p)kps[j]={t=t,v=v,e=e}end
-out[i]=kps
-end;return out
-end,writeBin=function(vals)local nv=#vals;local pc=0;local parts=tcreat(nv*4)for i=1,nv do
-local kps=vals[i];local nk=#kps
-pc+=1;parts[pc]=spack("<I4",nk)for j=1,nk do local kp=kps[j]pc+=1;parts[pc]=spack("<fff",kp.t,kp.v,kp.e)end
-end;return tconc(parts)end,xmlTag="NumberSequence",readXml=function(s)local kps={};local kc=0
-for t,v,e in(s.." "):gmatch("(%S+)%s+(%S+)%s+(%S+)%s+")do
-kc+=1;kps[kc]={t=tonumber(t),v=tonumber(v),e=tonumber(e)}end;return kps
-end,writeXml=function(v)local n=#v;local pc=0;local parts=tcreat(n)for i=1,n do local kp=v[i]pc+=1;parts[pc]=sfmt("%g %g %g ",kp.t,kp.v,kp.e)end;return tconc(parts)end,}PropType[0x16]={name="ColorSequence",readBin=function(data,n)local out=tcreat(n);local p=1
-for i=1,n do
-local count,np=sunpack("<I4",data,p);p=np
-local kps=tcreat(count)for j=1,count do
-local t,r,g,bb,e
-t,p=sunpack("<f",data,p);r,p=sunpack("<f",data,p)g,p=sunpack("<f",data,p);bb,p=sunpack("<f",data,p);e,p=sunpack("<f",data,p)kps[j]={t=t,r=r,g=g,b=bb,e=e}end
-out[i]=kps
-end;return out
-end,writeBin=function(vals)local nv=#vals;local pc=0;local parts=tcreat(nv*4)for i=1,nv do
-local kps=vals[i];local nk=#kps
-pc+=1;parts[pc]=spack("<I4",nk)for j=1,nk do local kp=kps[j]pc+=1;parts[pc]=spack("<fffff",kp.t,kp.r,kp.g,kp.b,kp.e)end
-end;return tconc(parts)end,xmlTag="ColorSequence",readXml=function(s)local kps={};local kc=0
-for t,r,g,b,e in(s.." "):gmatch("(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+")do
-kc+=1;kps[kc]={t=tonumber(t),r=tonumber(r),g=tonumber(g),b=tonumber(b),e=tonumber(e)}end;return kps
-end,writeXml=function(v)local n=#v;local pc=0;local parts=tcreat(n)for i=1,n do local kp=v[i]pc+=1;parts[pc]=sfmt("%g %g %g %g %g ",kp.t,kp.r,kp.g,kp.b,kp.e)end;return tconc(parts)end,}PropType[0x17]={name="NumberRange",readBin=function(data,n)local out=tcreat(n);local p=1
-for i=1,n do
-local mn,mx;mn,p=sunpack("<f",data,p);mx,p=sunpack("<f",data,p)out[i]={min=mn,max=mx}end;return out
-end,writeBin=function(vals)local n=#vals;local pc=0;local parts=tcreat(n)for i=1,n do local v=vals[i]pc+=1;parts[pc]=spack("<ff",v.min,v.max)end;return tconc(parts)end,xmlTag="NumberRange",readXml=function(s)local a,b=s:match("(%S+)%s+(%S+)")return{min=tonumber(a or"0"),max=tonumber(b or"1")}end,writeXml=function(v)return sfmt("%g %g ",v.min,v.max)end,}PropType[0x18]={name="Rect",readBin=function(data,n)local mnx=deinterleaveF32(ssub(data,1,n*4),n)local mny=deinterleaveF32(ssub(data,n*4+1,n*8),n)local mxx=deinterleaveF32(ssub(data,n*8+1,n*12),n)local mxy=deinterleaveF32(ssub(data,n*12+1),n)local out=tcreat(n)for i=1,n do out[i]={minX=mnx[i],minY=mny[i],maxX=mxx[i],maxY=mxy[i]}end
-return out
-end,writeBin=function(vals)local n=#vals
-local mnx=tcreat(n);local mny=tcreat(n);local mxx=tcreat(n);local mxy=tcreat(n)for i=1,n do local v=vals[i];mnx[i]=v.minX;mny[i]=v.minY;mxx[i]=v.maxX;mxy[i]=v.maxY end
-return interleaveF32(mnx)..interleaveF32(mny)..interleaveF32(mxx)..interleaveF32(mxy)end,xmlTag="Rect2D",readXml=function(_,sub)local mn=type(sub.min)=="table" and sub.min or{}local mx=type(sub.max)=="table" and sub.max or{}return{minX=tonumber(mn.X or"0"),minY=tonumber(mn.Y or"0"),maxX=tonumber(mx.X or"0"),maxY=tonumber(mx.Y or"0")}end,writeXml=function(v)return sfmt("<min><X>%g</X><Y>%g</Y></min><max><X>%g</X><Y>%g</Y></max>",v.minX,v.minY,v.maxX,v.maxY)end,}PropType[0x19]={name="PhysicalProperties",readBin=function(data,n)local out=tcreat(n);local p=1
-for i=1,n do
-local custom=sbyte(data,p)~=0;p+=1
-if custom then
-local d,f,e,fw,ew
-d,p=sunpack("<f",data,p);f,p=sunpack("<f",data,p);e,p=sunpack("<f",data,p)fw,p=sunpack("<f",data,p);ew,p=sunpack("<f",data,p)out[i]={custom=true,density=d,friction=f,elasticity=e,frictionWeight=fw,elasticityWeight=ew}else
-out[i]={custom=false}end
-end;return out
-end,writeBin=function(vals)local n=#vals;local pc=0;local parts=tcreat(n)for i=1,n do local v=vals[i]if v.custom then
-pc+=1;parts[pc]="\x01"..spack("<fffff",v.density,v.friction,v.elasticity,v.frictionWeight,v.elasticityWeight)else
-pc+=1;parts[pc]="\x00"
-end
-end;return tconc(parts)end,xmlTag="PhysicalProperties",readXml=function(_,sub)if sub.CustomPhysics=="true" then
-return{custom=true,density=tonumber(sub.Density or"0"),friction=tonumber(sub.Friction or"0"),elasticity=tonumber(sub.Elasticity or"0"),frictionWeight=tonumber(sub.FrictionWeight or"0"),elasticityWeight=tonumber(sub.ElasticityWeight or"0")}end
-return{custom=false}end,writeXml=function(v)if v.custom then
-return sfmt("<CustomPhysics>true</CustomPhysics><Density>%g</Density>".."<Friction>%g</Friction><Elasticity>%g</Elasticity>".."<FrictionWeight>%g</FrictionWeight><ElasticityWeight>%g</ElasticityWeight>",v.density,v.friction,v.elasticity,v.frictionWeight,v.elasticityWeight)end
-return "<CustomPhysics>false</CustomPhysics>"
-end,}PropType[0x1A]={name="Color3uint8",readBin=function(data,n)local out=tcreat(n);local n2=n*2
-for i=1,n do out[i]={r=sbyte(data,i),g=sbyte(data,n+i),b=sbyte(data,n2+i)}end
-return out
-end,writeBin=function(vals)local n=#vals;local rs=tcreat(n);local gs=tcreat(n);local bs=tcreat(n)for i=1,n do local v=vals[i];rs[i]=chr[v.r%256];gs[i]=chr[v.g%256];bs[i]=chr[v.b%256]end
-return tconc(rs)..tconc(gs)..tconc(bs)end,xmlTag="Color3uint8",readXml=function(_,sub)return{r=tonumber(sub.R or"0"),g=tonumber(sub.G or"0"),b=tonumber(sub.B or"0")}end,writeXml=function(v)return sfmt("<R>%d</R><G>%d</G><B>%d</B>",v.r,v.g,v.b)end,}PropType[0x1B]={name="Int64",readBin=function(data,n)local out=tcreat(n)local n2,n3,n4,n5,n6,n7=n*2,n*3,n*4,n*5,n*6,n*7
-for i=1,n do
-local hi=sbyte(data,i)*0x1000000+sbyte(data,n+i)*0x10000+sbyte(data,n2+i)*0x100+sbyte(data,n3+i)local lo=sbyte(data,n4+i)*0x1000000+sbyte(data,n5+i)*0x10000+sbyte(data,n6+i)*0x100+sbyte(data,n7+i)local combined=hi*0x100000000+lo
-if b32band(lo,1)==0 then out[i]=mfloor(combined/2)else out[i]=-mfloor((combined+1)/2)end
-end;return out
-end,writeBin=function(vals)local n=#vals
-local by={};for k=0,7 do by[k]=tcreat(n)end
-for i=1,n do
-local v=vals[i]local raw=v>=0 and v*2 or-v*2-1
-local lo=raw%0x100000000
-local hi=mfloor(raw/0x100000000)by[0][i]=chr[b32rsh(hi,24)%256];by[1][i]=chr[b32rsh(hi,16)%256]by[2][i]=chr[b32rsh(hi,8)%256];by[3][i]=chr[hi%256]by[4][i]=chr[b32rsh(lo,24)%256];by[5][i]=chr[b32rsh(lo,16)%256]by[6][i]=chr[b32rsh(lo,8)%256];by[7][i]=chr[lo%256]end
-local pc=0;local parts=tcreat(8)for k=0,7 do pc+=1;parts[pc]=tconc(by[k])end
-return tconc(parts)end,xmlTag="int64",readXml=function(s)return tonumber(s)or 0 end,writeXml=function(v)return tostring(mfloor(v or 0))end,}PropType[0x1C]={name="SharedString",readBin=function(data,n)return deinterleaveU32(data,n)end,writeBin=function(vals)return interleaveU32(vals)end,xmlTag="SharedString",readXml=function(s)return s or "" end,writeXml=function(v)return v or "" end,}
-PropType[0x1E]={name="OptionalCFrame",readBin=function(data,n)local p=2
-local specs=tcreat(n);local rots=tcreat(n)for i=1,n do
-local s=sbyte(data,p)or 0;p+=1
-if s==0 then
-local r=tcreat(9)for j=1,9 do r[j],p=sunpack("<f",data,p)end
-rots[i]=r
-else
-rots[i]=CF_SPECIAL[s]or CF_IDENTITY
-end
-specs[i]=s
-end
-local xs=deinterleaveF32(ssub(data,p,p+n*4-1),n);p+=n*4
-local ys=deinterleaveF32(ssub(data,p,p+n*4-1),n);p+=n*4
-local zs=deinterleaveF32(ssub(data,p,p+n*4-1),n);p+=n*4
-p+=1
-local out=tcreat(n)for i=1,n do
-out[i]=(sbyte(data,p+i-1)or 0)~=0 and{r=rots[i],x=xs[i],y=ys[i],z=zs[i]}or nil
-end
-return out
-end,writeBin=function(vals)local n=#vals
-local bools=tcreat(n)local pc=0;local cfBytes=tcreat(n*10)local xs=tcreat(n);local ys=tcreat(n);local zs=tcreat(n)for i=1,n do
-local v=vals[i]local cf=v or{r=CF_IDENTITY,x=0,y=0,z=0}bools[i]=chr[v and 1 or 0]local r=cf.r or CF_IDENTITY
-local specId=findCFSpecial(r)if specId then
-pc+=1;cfBytes[pc]=schar(specId)else
-pc+=1;cfBytes[pc]="\x00"
-for j=1,9 do pc+=1;cfBytes[pc]=spack("<f",r[j]or 0)end
-end
-xs[i]=cf.x or 0;ys[i]=cf.y or 0;zs[i]=cf.z or 0
-end
-return "\x10"..tconc(cfBytes,"",1,pc)..interleaveF32(xs)..interleaveF32(ys)..interleaveF32(zs).."\x02"..tconc(bools)end,xmlTag="OptionalCoordinateFrame",readXml=function(_,sub)if not sub or not sub.CFrame then return nil end
-local cf=sub.CFrame
-local function v(k)return tonumber(type(cf)=="table" and cf[k]or nil)or 0 end
-return{r={v"R00",v"R01",v"R02",v"R10",v"R11",v"R12",v"R20",v"R21",v"R22"},x=v"X",y=v"Y",z=v"Z"}end,writeXml=function(v)if not v then return "" end
-local r=v.r or CF_IDENTITY
-return "<CFrame>".."<X>"..safeF(v.x).."</X><Y>"..safeF(v.y).."</Y><Z>"..safeF(v.z).."</Z>".."<R00>"..safeF(r[1]).."</R00><R01>"..safeF(r[2]).."</R01><R02>"..safeF(r[3]).."</R02>".."<R10>"..safeF(r[4]).."</R10><R11>"..safeF(r[5]).."</R11><R12>"..safeF(r[6]).."</R12>".."<R20>"..safeF(r[7]).."</R20><R21>"..safeF(r[8]).."</R21><R22>"..safeF(r[9]).."</R22>".."</CFrame>"
-end,}PropType[0x1E4]={name="ProtectedString",readBin=function(data,n)local out=tcreat(n);local p=1
-for i=1,n do
-local len,np=sunpack("<I4",data,p);p=np
-out[i]=ssub(data,p,p+len-1);p+=len
-end;return out
-end,writeBin=function(vals)local n=#vals;local pc=0;local parts=tcreat(n*2)for i=1,n do local v=vals[i]pc+=1;parts[pc]=spack("<I4",#v)pc+=1;parts[pc]=v
-end;return tconc(parts)end,xmlTag="ProtectedString",readXml=function(s)return s or "" end,writeXml=function(v)return tostring(v or "")end,}
--- 0x1D is the internal Roblox bytecode type. Binary layout is identical to ProtectedString
--- but kept as a separate entry so round-trips through XMLToBinary preserve the original type byte.
-PropType[0x1D]={name="Bytecode",readBin=PropType[0x1E4].readBin,writeBin=PropType[0x1E4].writeBin,xmlTag="ProtectedString",readXml=PropType[0x1E4].readXml,writeXml=PropType[0x1E4].writeXml,}
-PropType[0x1F]={name="UniqueId",readBin=function(data,n)local out=tcreat(n);local n4=n*4;local n2=n*2;local n3=n*3
-for i=1,n do
-local blob=tcreat(16);local base=0
-for f=0,3 do
-local seg=f*n4
-blob[base+1]=schar(sbyte(data,seg+i)or 0)
-blob[base+2]=schar(sbyte(data,seg+n+i)or 0)
-blob[base+3]=schar(sbyte(data,seg+n2+i)or 0)
-blob[base+4]=schar(sbyte(data,seg+n3+i)or 0)
-base+=4
-end
-out[i]=tconc(blob)
-end;return out
-end,writeBin=function(vals)local n=#vals;local n2=n*2;local n3=n*3;local null=("\0"):rep(16)
-local g={}for f=0,3 do g[f]=tcreat(n*4)end
-for i=1,n do local v=vals[i]or null
-for f=0,3 do local base=f*4
-g[f][i]=chr[sbyte(v,base+1)or 0];g[f][n+i]=chr[sbyte(v,base+2)or 0]
-g[f][n2+i]=chr[sbyte(v,base+3)or 0];g[f][n3+i]=chr[sbyte(v,base+4)or 0]
-end
-end
-local pc=0;local parts=tcreat(4)
-for f=0,3 do pc+=1;parts[pc]=tconc(g[f])end;return tconc(parts)
-end,xmlTag="UniqueId",readXml=function(s)local hex=(s or ""):gsub("%s","")
-if #hex==0 then return("\0"):rep(16)end
-local out=tcreat(16);for i=1,16 do out[i]=schar(tonumber(hex:sub(i*2-1,i*2),16)or 0)end;return tconc(out)
-end,writeXml=function(v)local out=tcreat(16);for i=1,16 do out[i]=sfmt("%02x",sbyte(v,i)or 0)end;return tconc(out)end,}PropType[0x20]={name="Font",readBin=function(data,n)local out=tcreat(n);local p=1
-for i=1,n do
-local flen,np=sunpack("<I4",data,p);p=np
-local family=ssub(data,p,p+flen-1);p+=flen
-local weight,np2=sunpack("<I2",data,p);p=np2
-local style=sbyte(data,p);p+=1
-local clen,np3=sunpack("<I4",data,p);p=np3
-local cached=ssub(data,p,p+clen-1);p+=clen
-out[i]={family=family,weight=weight,style=style,cachedFaceId=cached}end;return out
-end,writeBin=function(vals)local n=#vals;local pc=0;local parts=tcreat(n)for i=1,n do local v=vals[i]local fam=v.family or "";local cac=v.cachedFaceId or ""
-pc+=1;parts[pc]=spack("<I4",#fam)..fam..spack("<I2",v.weight or 400)..chr[v.style or 0]..spack("<I4",#cac)..cac
-end;return tconc(parts)end,xmlTag="Font",readXml=function(_,sub)local famSub=type(sub.Family)=="table" and sub.Family or{}local family=type(famSub.url)=="string" and famSub.url or(type(sub.Family)=="string" and sub.Family or "")local weightMap={Thin=100,ExtraLight=200,Light=300,Regular=400,Medium=500,SemiBold=600,Bold=700,ExtraBold=800,Heavy=900}local styleMap={Normal=0,Italic=2}return{family=family,weight=tonumber(sub.Weight)or weightMap[sub.Weight or ""]or 400,style=styleMap[sub.Style or "Normal"]or 0,cachedFaceId=""}end,writeXml=function(v)local styleNames={[0]="Normal",[2]="Italic"}return "<Family><url>"..xmlEscape(v.family or "").."</url></Family>".."<Weight>"..tostring(v.weight or 400).."</Weight>".."<Style>"..(styleNames[v.style or 0]or "Normal").."</Style>"
-end,}PropType[0x21]={name="SecurityCapabilities",readBin=function(data,n)local out=tcreat(n);local p=1
-for i=1,n do
-local lo,hi;lo,p=sunpack("<I4",data,p);hi,p=sunpack("<I4",data,p)out[i]=lo+hi*0x100000000
-end;return out
-end,writeBin=function(vals)local n=#vals;local pc=0;local parts=tcreat(n)for i=1,n do local v=vals[i]or 0
-local lo=v%0x100000000
-local hi=mfloor(v/0x100000000)%0x100000000
-pc+=1;parts[pc]=spack("<I4",lo)..spack("<I4",hi)end;return tconc(parts)end,xmlTag="SecurityCapabilities",readXml=function(s)return tonumber(s)or 0 end,writeXml=function(v)return tostring(mfloor(v or 0))end,}local function getType(id)return PropType[id]or{name="Unknown("..sfmt("0x%02X",id)..")",readBin=function()return{}end,writeBin=function()return "" end,xmlTag="BinaryString",readXml=function(s)return s end,writeXml=function(v)return tostring(v or "")end,}end
-local xmlTagToTypeId={}for id,info in pairs(PropType)do
-if info.xmlTag then xmlTagToTypeId[info.xmlTag]=id end
-end
-xmlTagToTypeId["string"]=0x01;xmlTagToTypeId["bool"]=0x02
-xmlTagToTypeId["int"]=0x03;xmlTagToTypeId["float"]=0x04
-xmlTagToTypeId["double"]=0x05;xmlTagToTypeId["BinaryString"]=0x1E2
-xmlTagToTypeId["ProtectedString"]=0x1E4;xmlTagToTypeId["UniqueId"]=0x1F;xmlTagToTypeId["Font"]=0x20
-xmlTagToTypeId["SecurityCapabilities"]=0x21
-xmlTagToTypeId["OptionalCoordinateFrame"]=0x1E
-xmlTagToTypeId["Content"]=0x22;xmlTagToTypeId["NetAssetRef"]=0x1E3
-PropType[0x1E3]={name="NetAssetRef",readBin=function(data,n)return deinterleaveU32(data,n)end,writeBin=function(vals)return interleaveU32(vals)end,xmlTag="NetAssetRef",readXml=function(s)return base64Decode(s or "")end,writeXml=function(v)return base64Encode(v or "")end,}PropType[0x1E2]={name="BinaryString",readBin=function(data,n)local out=tcreat(n);local p=1
-for i=1,n do
-local len,np=sunpack("<I4",data,p);p=np
-out[i]=ssub(data,p,p+len-1);p+=len
-end;return out
-end,writeBin=function(vals)local n=#vals;local pc=0;local parts=tcreat(n*2)for i=1,n do local v=vals[i]or ""
-pc+=1;parts[pc]=spack("<I4",#v)pc+=1;parts[pc]=v
-end;return tconc(parts)end,xmlTag="BinaryString",readXml=function(s)return base64Decode(s or "")end,writeXml=function(v)return base64Encode(v or "")end,}PropType[0x22]={name="Content",readBin=function(data,n)local out=tcreat(n)
-local srcTypes=deinterleaveI32(ssub(data,1,n*4),n);local p=n*4+1
-local uriCount;uriCount,p=sunpack("<I4",data,p)local uris=tcreat(uriCount)for i=1,uriCount do
-local ulen;ulen,p=sunpack("<I4",data,p);uris[i]=ssub(data,p,p+ulen-1);p+=ulen
-end
-local objCount;objCount,p=sunpack("<I4",data,p);p+=objCount*4
-p+=4
-local ui=0 for i=1,n do if srcTypes[i]==1 then ui+=1;out[i]=uris[ui]or "" else out[i]="" end end
-return out
-end,writeBin=function(vals)local n=#vals;local srcTypeInts=tcreat(n);local uriParts={};local uc=0
-for i=1,n do local v=tostring(vals[i]or "")if v~="" then srcTypeInts[i]=1;uc+=1;uriParts[uc]=spack("<I4",#v)..v else srcTypeInts[i]=0 end end
-return interleaveI32(srcTypeInts)..spack("<I4",uc)..tconc(uriParts)..spack("<I4",0)..spack("<I4",0)end,xmlTag="Content",readXml=function(text,sub)if type(sub)=="table" then
-if type(sub.uri)=="string" then return sub.uri end
-if type(sub.url)=="string" and sub.url~="" then return sub.url end
-if sub.null~=nil then return "" end
-end
-return text or ""
-end,writeXml=function(v)v=tostring(v or "")return v=="" and "<null></null>" or "<url>"..xmlEscape(v).."</url>"
-end,}
--- SIGN/SIGU entry layout (reverse-engineered, not documented by Roblox).
--- This is FOUR separate 4-byte fields, not one 8-byte ID -- verified by
--- exact byte accounting: count(4) + entries*(4+4+4+4+64) == the chunk's
--- actual decompressed length (324 bytes / 4 entries) with zero bytes left
--- over. A merged 8-byte-ID version of this layout comes up 16 bytes short
--- of that total, so it's ruled out regardless of what any single error
--- message seems to suggest -- trust the arithmetic that accounts for every
--- byte over a partial/ambiguous log line.
---
---   i32 entryCount
---   entryCount * {
---     i32 unknownA    -- always 0 in every sample seen; unconfirmed meaning
---     i32 publicKeyId -- 13/14/15/16 in the sample file; matches the small
---                         sequential values Anaminus separately documented
---                         (9-12) for an older build -- this is the field
---                         that changes across builds/rotation
---     i32 unknownB    -- always 0 in every sample seen; unconfirmed meaning
---     i32 sigLength   -- 64 in every sample seen so far
---     u8  sigValue[sigLength]
---   }
--- These do NOT compute or verify signatures -- they only parse/rebuild the
--- container bytes around an opaque signature value produced elsewhere.
-local function parseSigEntries(payload)
-	local pos=1
-	local count;count,pos=sunpack("<I4",payload,pos)
-	local entries=tcreat(count)
-	for i=1,count do
-		local unknownA;unknownA,pos=sunpack("<I4",payload,pos)
-		local publicKeyId;publicKeyId,pos=sunpack("<I4",payload,pos)
-		local unknownB;unknownB,pos=sunpack("<I4",payload,pos)
-		local sigLen;sigLen,pos=sunpack("<I4",payload,pos)
-		local sig=ssub(payload,pos,pos+sigLen-1);pos+=sigLen
-		entries[i]={unknownA=unknownA,publicKeyId=publicKeyId,unknownB=unknownB,signature=sig}
-	end
-	return entries
-end
-local function buildSigEntries(entries)
-	local parts=tcreat(1+#entries*5);local pc=1
-	parts[pc]=spack("<I4",#entries)
-	for i=1,#entries do
-		local e=entries[i]
-		pc+=1;parts[pc]=spack("<I4",e.unknownA or 0)
-		pc+=1;parts[pc]=spack("<I4",e.publicKeyId)
-		pc+=1;parts[pc]=spack("<I4",e.unknownB or 0)
-		pc+=1;parts[pc]=spack("<I4",#e.signature)
-		pc+=1;parts[pc]=e.signature
-	end
-	return tconc(parts)
-end
-local function parseBinary(data,internalRbxm)assert(ssub(data,1,16)==RBX_MAGIC,"Not a valid .rbxm binary file")local pos=17
-local _,np2=sunpack("<I4",data,pos);pos=np2
-local _,np3=sunpack("<I4",data,pos);pos=np3
-pos+=8
-local typeMap={};local instMap={};local sharedStrs={};local roots={}local rc=0;local sigChunks={};local scc=0
--- sawInternal tracks whether this file used any internal-only-RBXM feature
--- (a 0x1D Bytecode property, or a SIGN/SIGU/HASH chunk). Both are things that
--- never occur in files Roblox Studio or the public API surface will ever
--- produce or accept, so by default (internalRbxm falsy) we refuse to convert
--- them silently -- see the check just before this function returns.
-local sawInternal=false
-while pos<=#data do
-if pos+15>#data then break end
-local chunkName=ssub(data,pos,pos+3);pos+=4
-local cLen=sunpack("<I4",data,pos);pos+=4
-local uLen=sunpack("<I4",data,pos);pos+=4
-pos+=4
-if type(cLen)~="number" or type(uLen)~="number"
-or cLen<0 or uLen<0 or cLen>#data or uLen>#data*8 then break end
-if ssub(chunkName,1,3)=="END" then break end
-local payload
-if cLen==0 then
-if pos+uLen-1<=#data then payload=ssub(data,pos,pos+uLen-1)end
-pos=mmin(pos+uLen,#data+1)else
-if pos+cLen-1<=#data then
-if ssub(data,pos,pos+3)==ZSTD_MAGIC then
-local ok,result=pcall(zstdDecompress,ssub(data,pos,pos+cLen-1))if ok then payload=result end
-else
-local ok,result=pcall(lz4Decompress,ssub(data,pos,pos+cLen-1),uLen)if ok then payload=result end
-end
-end
-pos=mmin(pos+cLen,#data+1)end
-if payload==nil then continue end
-if chunkName=="META" then
-elseif chunkName=="SSTR" then
-pcall(function()local sp=1
-local _,np=sunpack("<I4",payload,sp);sp=np
-local count,np2=sunpack("<I4",payload,sp);sp=np2
-for i=1,count do
-local key=ssub(payload,sp,sp+15);sp+=16
-local s,np3=sunpack("<s4",payload,sp);sp=np3
-sharedStrs[i-1]={blob=s,key=key}end
-end)elseif chunkName=="INST" then
-pcall(function()local sp=1
-local typeIdx,np1=sunpack("<I4",payload,sp);sp=np1
-local cnLen,np2=sunpack("<I4",payload,sp);sp=np2
-local className=ssub(payload,sp,sp+cnLen-1);sp+=cnLen
-local isService=sbyte(payload,sp)~=0;sp+=1
-local count,np3=sunpack("<I4",payload,sp);sp=np3
-local refs=deinterleaveRef(ssub(payload,sp,sp+count*4-1),count);sp+=count*4
-if isService then sp+=count end
-typeMap[typeIdx]={className=className,count=count,referents=refs}for i=1,count do
-local ref=refs[i]instMap[ref]={referent=ref,className=className,isService=isService,properties={},children={},parent=nil}end
-end)elseif chunkName=="PROP" then
-pcall(function()local sp=1
-local typeIdx,np1=sunpack("<I4",payload,sp);sp=np1
-local pnLen,np2=sunpack("<I4",payload,sp);sp=np2
-local propName=ssub(payload,sp,sp+pnLen-1);sp+=pnLen
-local typeId=sbyte(payload,sp);sp+=1
-if typeId==0x1D then sawInternal=true end
-local ti=typeMap[typeIdx]
-if typeId==0x01 and BINARY_STRING_PROPS[propName]then typeId=0x1E2 end
-if typeId==0x1C and NETASSET_PROPS[propName]then typeId=0x1E3 end
-if not ti then return end
-local typeInfo=getType(typeId)local ok2,values=pcall(typeInfo.readBin,ssub(payload,sp),ti.count)if not ok2 then return end
-local refs=ti.referents
-for i=1,#refs do
-local inst=instMap[refs[i]]if inst and values[i]~=nil then
-inst.properties[propName]={typeId=typeId,value=values[i]}end
-end
-end)elseif chunkName=="SIGU" or chunkName=="SIGN" or chunkName=="HASH" then
-sawInternal=true
-local cname=chunkName:gsub("%z","")
-local entries,verified=nil,nil
-if cname=="SIGN" or cname=="SIGU" then
-	local ok,result=pcall(parseSigEntries,payload)
-	if ok then
-		entries=result
-		-- Confirm our field layout is right by rebuilding the chunk from
-		-- the parsed entries and checking it matches byte-for-byte. If a
-		-- future sample doesn't round-trip, entries will be non-nil but
-		-- verified=false, and callers should fall back to raw payload.
-		local ok2,rebuilt=pcall(buildSigEntries,entries)
-		verified=ok2 and rebuilt==payload
-	end
-end
-scc+=1;sigChunks[scc]={name=cname,payload=payload,entries=entries,entriesVerified=verified}
-elseif chunkName=="PRNT" then
-pcall(function()local sp=2
-local count,np=sunpack("<I4",payload,sp);sp=np
-local childRefs=deinterleaveRef(ssub(payload,sp,sp+count*4-1),count)local parentRefs=deinterleaveParentRef(ssub(payload,sp+count*4,sp+count*8-1),count)for i=1,count do
-local child=instMap[childRefs[i]]local parent=instMap[parentRefs[i]]if child then
-child.parent=parent
-if parent then
-local cc=#parent.children+1;parent.children[cc]=child
-else
-rc+=1;roots[rc]=child
-end
-end
-end
-end)end
-end
-if rc==0 and next(instMap)then
-for _,inst in pairs(instMap)do
-if inst.parent==nil then rc+=1;roots[rc]=inst end
-end
-end
-if rc==0 and next(instMap)then
-local isChild={}for _,inst in pairs(instMap)do
-local ch=inst.children
-for i=1,#ch do isChild[ch[i].referent]=true end
-end
-for _,inst in pairs(instMap)do
-if not isChild[inst.referent]then rc+=1;roots[rc]=inst end
-end
-end
-if rc==0 and next(instMap)then
-for _,inst in pairs(instMap)do
-inst.children={};rc+=1;roots[rc]=inst
-end
-end
--- Internal RBXMs (those carrying HASH/SIGU/SIGN chunks) may have their PRNT
--- entries in any order depending on which internal tool produced them.  The
--- DFS traversal in serializeBinary visits children in the order they were
--- appended here, so two semantically identical files with different PRNT
--- orderings would round-trip to different outputs.  Sorting each node's
--- children by their original referent number makes the traversal order
--- deterministic and input-order-independent.
--- Non-internal files are unaffected: scc==0 means we skip this entirely.
-if scc>0 then
-	for _,inst in pairs(instMap)do
-		local ch=inst.children
-		if #ch>1 then
-			tsort(ch,function(a,b)return a.referent<b.referent end)
+local function Lz4Decompress(Src,UncompSize,MaxOut)
+	local In=BufFromString(Src)
+	local SLen=#Src
+	local Out=BufCreate(UncompSize)
+	local Si,Oi=0,0
+	while Si<SLen do
+		local Tok=ReadU8(In,Si);Si+=1
+		local Ll=Rsh(Tok,4)
+		if Ll==15 then
+			local E
+			repeat
+				E=Si<SLen and ReadU8(In,Si) or 0;Si+=1;Ll+=E
+			until E~=255
 		end
+		if Ll>0 then
+			BufCopy(Out,Oi,In,Si,Ll)
+			Oi+=Ll;Si+=Ll
+		end
+		if Si>=SLen then break end
+		local B0=ReadU8(In,Si)
+		local B1=Si+1<SLen and ReadU8(In,Si+1) or 0
+		Si+=2
+		local Offset=B0+B1*256
+		if Offset==0 then break end
+		local Ml=BAnd(Tok,15)+4
+		if BAnd(Tok,15)==15 then
+			local E
+			repeat
+				E=Si<SLen and ReadU8(In,Si) or 0;Si+=1;Ml+=E
+			until E~=255
+		end
+		local Ms=Oi-Offset
+		if Offset>=Ml and Ms>=0 then
+			BufCopy(Out,Oi,Out,Ms,Ml)
+			Oi+=Ml
+		else
+			for _=1,Ml do
+				WriteU8(Out,Oi,Ms>=0 and ReadU8(Out,Ms) or 0)
+				Oi+=1;Ms+=1
+			end
+		end
+		if MaxOut and Oi>=MaxOut then break end
 	end
+	return BufReadString(Out,0,Oi)
 end
-local sharedBlobs={};local sharedKeys={}for idx,entry in pairs(sharedStrs)do
-sharedBlobs[idx]=entry.blob;sharedKeys[idx]=entry.key
-end
-if sawInternal and not internalRbxm then
-error("BinaryToXML: this .rbxm contains internal-only Roblox data (a Bytecode property and/or SIGN/SIGU/HASH chunks) that never appears in a normal Studio/public-API .rbxm. Pass InternalRbxm=true to BinaryToXML(...) to convert it.",0)
-end
-return roots,sharedBlobs,sharedKeys,sigChunks
-end
-local function tokenize(xml)local tc=0;local tokens={}local pos=1;local n=#xml
-while pos<=n do
-local c=sbyte(xml,pos)if c~=60 then
-local e=sfind(xml,"<",pos,true)local text=ssub(xml,pos,e and e-1 or n)pos=e or n+1
-if sfind(text,"%S")then
-if sfind(text,"&",1,true)then text=xmlUnescape(text)end
-tc+=1;tokens[tc]={type="text",text=text}end
-else
-local c2=sbyte(xml,pos+1)if c2==33 then
-local c3=sbyte(xml,pos+2)if c3==45 and sbyte(xml,pos+3)==45 then
-local e=sfind(xml,"-->",pos+4,true)
-local ctext=ssub(xml,pos+4,e and e-1 or n)
-if sfind(ctext,"RBXSIG:",1,true)then tc+=1;tokens[tc]={type="rbxsig",text=ctext}end
-pos=e and e+3 or n+1
-elseif c3==91 and ssub(xml,pos,pos+8)=="<![CDATA[" then
-local e=sfind(xml,"]]>",pos+9,true)if e then
-tc+=1;tokens[tc]={type="cdata",text=ssub(xml,pos+9,e-1)}pos=e+3
-else pos=n+1 end
-else
-local e=sfind(xml,">",pos+2,true)pos=e and e+1 or n+1
-end
-elseif c2==63 then
-local e=sfind(xml,"?>",pos+2,true)pos=e and e+2 or n+1
-elseif c2==47 then
-local e=sfind(xml,">",pos+2,true)if not e then break end
-local name=ssub(xml,pos+2,e-1):match("^%s*([%w:_%.-]*)%s*")tc+=1;tokens[tc]={type="close",name=name}pos=e+1
-else
-local e=sfind(xml,">",pos+1,true)if not e then break end
-local tag=ssub(xml,pos+1,e-1)pos=e+1
-local selfClose=sbyte(tag,#tag)==47
-if selfClose then tag=ssub(tag,1,-2)end
-local tname=tag:match("^%s*([%w:_%.-]+)")if tname then
-local attrs={}for k,v in tag:gmatch('%s+([%w:_%-]+)%s*=%s*"([^"]*)"')do
-attrs[k]=sfind(v,"&",1,true)and xmlUnescape(v)or v
-end
-for k,v in tag:gmatch("%s+([%w:_%-]+)%s*=%s*'([^']*)'")do
-attrs[k]=sfind(v,"&",1,true)and xmlUnescape(v)or v
-end
-tc+=1;tokens[tc]={type=selfClose and "selfclose" or "open",name=tname,attrs=attrs}end
-end
-end
-end
-return tokens
-end
-local function parseElement(tokens,ti,closeName)local textParts={};local tpc=0;local sub={};local hasCdata=false;local nt=#tokens
-while ti<=nt do
-local tok=tokens[ti]if tok.type=="close" and tok.name==closeName then
-local text=tpc==1 and textParts[1] or tconc(textParts)
--- CDATA blocks must not be whitespace-trimmed: they may contain binary data
--- (e.g. 0x1D bytecode) whose trailing bytes happen to be whitespace characters.
-return hasCdata and text or text:match("^%s*(.-)%s*$"),sub,ti+1
-elseif tok.type=="text" then
-tpc+=1;textParts[tpc]=tok.text;ti+=1
-elseif tok.type=="cdata" then
-hasCdata=true;tpc+=1;textParts[tpc]=tok.text;ti+=1
-elseif tok.type=="open" then
-local childName=tok.name;ti+=1
-local childText,childSub,newTi=parseElement(tokens,ti,childName)ti=newTi
-sub[childName]=next(childSub)and childSub or childText
-elseif tok.type=="selfclose" then
-sub[tok.name]="";ti+=1
-else ti+=1 end
-end
-local text=tpc==1 and textParts[1] or tconc(textParts)return hasCdata and text or text:match("^%s*(.-)%s*$"),sub,ti
-end
-local function parseProperties(tokens,ti)local props={}local nt=#tokens
-while ti<=nt do
-local tok=tokens[ti]if tok.type=="close" and tok.name=="Properties" then
-return props,ti+1
-elseif tok.type=="open" or tok.type=="selfclose" then
-local propTag=tok.name
-local propName=tok.attrs and tok.attrs.name
-if tok.type=="selfclose" then
-if propName then props[propName]={xmlTag=propTag,text="",sub={},attrs=tok.attrs}end
-ti+=1
-else
-ti+=1
-local text,sub,newTi=parseElement(tokens,ti,propTag);ti=newTi
-if propName then props[propName]={xmlTag=propTag,text=text,sub=sub,attrs=tok.attrs}end
-end
-else ti+=1 end
-end
-return props,ti
-end
-local parseXmlItems
-parseXmlItems=function(tokens,ti,refCounter,stopTag)stopTag=stopTag or "roblox"
-local nc=0;local nodes={}local nt=#tokens
-while ti<=nt do
-local tok=tokens[ti]if tok.type=="close" then
-if tok.name==stopTag then return nodes,ti
-else ti+=1 end
-elseif tok.type=="open" and tok.name=="Item" then
-local className=tok.attrs and tok.attrs.class or "Unknown"
-local xmlRef=tok.attrs and tok.attrs.referent or nil
-refCounter[1]+=1
-local node={referent=refCounter[1],className=className,xmlRef=xmlRef,properties={},children={},parent=nil}ti+=1
-local nch=0
-while ti<=nt do
-local inner=tokens[ti]if inner.type=="close" and inner.name=="Item" then
-ti+=1;break
-elseif inner.type=="open" and inner.name=="Properties" then
-ti+=1
-local props,newTi=parseProperties(tokens,ti)ti=newTi;node.properties=props
-elseif inner.type=="open" and inner.name=="Item" then
-local children,newTi=parseXmlItems(tokens,ti,refCounter,"Item")ti=newTi
-for i=1,#children do
-local child=children[i];nch+=1
-child.parent=node;node.children[nch]=child
-end
-else ti+=1 end
-end
-nc+=1;nodes[nc]=node
-else ti+=1 end
-end
-return nodes,ti
-end
-local function parseXml(xml)local tokens=tokenize(xml)local ti=1;local nt=#tokens
-while ti<=nt and not(tokens[ti].type=="open" and tokens[ti].name=="roblox")do
-ti+=1
-end
-if ti>nt then error("RBXConverter: no <roblox> root element found")end
-ti+=1
-local refCounter={0}local xmlSharedStrings={}local xmlSigChunks={}local tmpTi=ti
-while tmpTi<=nt do
-local tok=tokens[tmpTi]if tok.type=="rbxsig" then
-local name,b64=tok.text:match("RBXSIG:(%w+):(%S+)")
-if name and b64 then xmlSigChunks[#xmlSigChunks+1]={name=name,payload=base64Decode(b64)}end
-tmpTi+=1
-elseif tok.type=="open" and tok.name=="SharedStrings" then
-tmpTi+=1
-while tmpTi<=nt do
-local t=tokens[tmpTi]if t.type=="close" and t.name=="SharedStrings" then tmpTi+=1;break end
-if t.type=="open" and t.name=="SharedString" then
-local key=t.attrs and t.attrs.md5 or ""
-tmpTi+=1;local content=""
-while tmpTi<=nt do
-local t2=tokens[tmpTi]if t2.type=="close" and t2.name=="SharedString" then tmpTi+=1;break end
-if t2.type=="text" then content..=t2.text end
-tmpTi+=1
-end
-xmlSharedStrings[key]=base64Decode(content)else tmpTi+=1 end
-end
-break
-elseif tok.type=="open" and tok.name=="Item" then
-break
-else tmpTi+=1 end
-end
-local roots,_=parseXmlItems(tokens,ti,refCounter,"roblox")return roots,xmlSharedStrings,xmlSigChunks
-end
-local PROP_DEFAULTS={
-[0x01]="",[0x02]=false,
-[0x03]=0,[0x04]=0,[0x05]=0,[0x0B]=0,[0x12]=0,[0x13]=-1,[0x1B]=0,[0x21]=0,[0x22]="",
-[0x06]={scale=0,offset=0},
-[0x07]={xScale=0,yScale=0,xOffset=0,yOffset=0},
-[0x08]={ox=0,oy=0,oz=0,dx=0,dy=0,dz=0},
-[0x0C]={r=0,g=0,b=0},[0x1A]={r=0,g=0,b=0},
-[0x0D]={x=0,y=0},
-[0x0E]={x=0,y=0,z=0},[0x14]={x=0,y=0,z=0},
-[0x10]={r=CF_IDENTITY,x=0,y=0,z=0},
-[0x15]={},[0x16]={},
-[0x17]={min=0,max=1},
-[0x18]={minX=0,minY=0,maxX=0,maxY=0},
-[0x19]={custom=false},
-[0x1C]=0,[0x1E]=false,[0x1E2]="",[0x1E4]="",
-[0x1F]=("\0"):rep(16),
-[0x20]={family="",weight=400,style=0,cachedFaceId=""},
-}
-local function serializeBinary(roots,xmlSharedStrings,useZstd,sigChunks,internalRbxm)
-if sigChunks and#sigChunks>0 and not internalRbxm then
-error("XMLToBinary: this XML embeds internal Roblox chunks (RBXSIG comments for SIGN/SIGU/HASH) that only exist in the internal RBXM/RBXL format. Pass InternalRbxm=true to XMLToBinary(...) to include them, or remove the RBXSIG comments to produce an ordinary public .rbxm.",0)
-end
-local allInsts={};local ac=0;local function collect(node)ac+=1;allInsts[ac]=node
-local ch=node.children
-for i=1,#ch do collect(ch[i])end
-end
-for i=1,#roots do collect(roots[i])end
-local na=#allInsts
-local refMap={}for i=1,na do refMap[allInsts[i]]=i-1 end
-local xmlRefNodeMap={}for i=1,na do
-local inst=allInsts[i]if inst.xmlRef then xmlRefNodeMap[inst.xmlRef]=inst end
-end
-local sstrBlobs={};local sstrKeyToIdx={};local sc=0
-if xmlSharedStrings and next(xmlSharedStrings)then
-sc+=1;sstrBlobs[sc]="";sstrKeyToIdx[""]=0
-for key,blob in pairs(xmlSharedStrings)do
-sc+=1;sstrBlobs[sc]=blob;sstrKeyToIdx[key]=sc-1
-end
-end
-local typeOrder={};local typeIndexMap={};local toc=0
-for i=1,na do
-local cn=allInsts[i].className
-if not typeIndexMap[cn]then
-toc+=1;typeIndexMap[cn]=toc;typeOrder[toc]=cn
-end
-end
-local classGroups={}for i=1,na do
-local cn=allInsts[i].className
-local g=classGroups[cn]if not g then g={};classGroups[cn]=g end
-g[#g+1]=allInsts[i]end
-local ic=0;local instChunks=tcreat(toc)for ti=1,toc do
-local className=typeOrder[ti]local group=classGroups[className]local ng=#group
-local refs=tcreat(ng)for i=1,ng do refs[i]=refMap[group[i]]end
-local isService=SERVICE_CLASSES[className]or false
-local payload=spack("<I4",ti-1)..spack("<I4",#className)..className..(isService and "\x01" or "\x00")..spack("<I4",ng)..interleaveRef(refs)
-if isService then
-local rootedParts=tcreat(ng)for i=1,ng do rootedParts[i]="\x01" end
-payload=payload..tconc(rootedParts)
-end
-ic+=1;instChunks[ic]=makeChunk("INST",payload,useZstd)end
-local propNames={}for i=1,na do
-local inst=allInsts[i];local cn=inst.className
-local pm=propNames[cn]if not pm then pm={};propNames[cn]=pm end
-for pname in pairs(inst.properties)do pm[pname]=true end
-end
-local PROTECTED_STRING_PROPS={}local pcc=0;local propChunks={}for ti=1,toc do
-local className=typeOrder[ti]local group=classGroups[className]local ng=#group
-local pnames={};local pnc=0
-for pname in pairs(propNames[className]or{})do pnc+=1;pnames[pnc]=pname end
-tsort(pnames)for pi=1,pnc do
-local pname=pnames[pi]local typeId=nil;local vals=tcreat(ng)for i=1,ng do
-local prop=group[i].properties[pname]if prop and type(prop)=="table" then
-if prop.typeId then
-if not typeId then typeId=prop.typeId end
-vals[i]=prop.value
-elseif prop.xmlTag then
-local rawTid=xmlTagToTypeId[prop.xmlTag]or 0x01
-local tid=rawTid
--- Restore 0x1D bytecode type when the XML attribute marker is present.
--- Without this, Binary→XML→Binary would silently downgrade 0x1D to 0x1E4.
-if rawTid==0x1E4 and prop.attrs and prop.attrs["roblox:type"]=="Bytecode" then
-if not internalRbxm then
-error("XMLToBinary: property '"..pname.."' is marked roblox:type=\"Bytecode\" (internal Roblox bytecode). Pass InternalRbxm=true to XMLToBinary(...) to write it back as 0x1D Bytecode, otherwise it will silently downgrade to a plain 0x01 ProtectedString/Source.",0)
-end
-tid=0x1D
-end
-if not typeId then typeId=tid end
-local _ti=getType(tid)local v=prop._cached~=nil and prop._cached or _ti.readXml(prop.text or "",prop.sub or{})prop._cached=v
-if v~=nil then
-if tid==0x1C then
-local key=prop.text or ""
-local idx=sstrKeyToIdx[key]if idx==nil then
-sc+=1;sstrBlobs[sc]="";sstrKeyToIdx[key]=sc-1;idx=sc-1
-end
-vals[i]=idx
-elseif tid==0x1E3 then
-local key=prop.text or ""local idx=sstrKeyToIdx[key]if idx==nil then
-local blob=base64Decode(key)sc+=1;sstrBlobs[sc]=blob;sstrKeyToIdx[key]=sc-1;idx=sc-1
-end
-vals[i]=idx
-elseif tid==0x13 then
-local pt=prop.text or ""if pt~="" and pt~="null" then
-local refNode=xmlRefNodeMap[pt]vals[i]=refNode and refMap[refNode]or -1
-else vals[i]=-1 end
-else
-vals[i]=v
-end
-end
-end
-end
-end
-if not typeId then continue end
-local typeInfo=getType(typeId)for i=1,ng do
-if vals[i]==nil then
-local _dv=PROP_DEFAULTS[typeId];if _dv~=nil then vals[i]=_dv else vals[i]=0 end
-end
-end
--- FIX: Content (0x22) must be written as String (0x01) in binary.
--- Roblox's binary parser expects type byte 0x01 for these properties;
--- writing 0x22 causes "unexpected format 34, expected 1".
--- The vals are already plain URI strings so PropType[0x01].writeBin handles them directly.
-local binData
-local binTypeId
-if typeId==0x22 then
-binTypeId=0x01
-binData=PropType[0x01].writeBin(vals)
-elseif typeId==0x1E2 then
-binTypeId=0x01
-binData=typeInfo.writeBin(vals)
-elseif typeId==0x1E3 then
-binTypeId=0x1C
-binData=typeInfo.writeBin(vals)
-elseif typeId==0x1E4 and not PROTECTED_STRING_PROPS[pname]then
-binTypeId=0x01
-binData=typeInfo.writeBin(vals)
-else
-binTypeId=typeId
-binData=typeInfo.writeBin(vals)
-end
-if binData and#binData>0 then
-local payload=spack("<I4I4",ti-1,#pname)..pname..chr[binTypeId]..binData
-pcc+=1;propChunks[pcc]=makeChunk("PROP",payload,useZstd)end
-end
-end
-local sstrChunk
-if sc>0 then
-local sp=0;local sparts=tcreat(sc*2+2)sp+=1;sparts[sp]=spack("<I4",0)sp+=1;sparts[sp]=spack("<I4",sc)for i=1,sc do
-local blob=sstrBlobs[i]sp+=1;sparts[sp]=newBlobKey()sp+=1;sparts[sp]=spack("<I4",#blob)..blob
-end
-sstrChunk=makeChunk("SSTR",tconc(sparts),useZstd)end
-local childRefs=tcreat(na);local parentRefs=tcreat(na)for i=1,na do
-local inst=allInsts[i]childRefs[i]=refMap[inst]parentRefs[i]=inst.parent and refMap[inst.parent]or-1
-end
-local prntPayload="\x00"..spack("<I4",na)..interleaveRef(childRefs)..interleaveParentRef(parentRefs)local prntChunk=makeChunk("PRNT",prntPayload,useZstd)local endPayload="</roblox>"
-local endChunk="END\0"..spack("<I4",0)..spack("<I4",#endPayload)..spack("<I4",0)..endPayload
-local header=RBX_MAGIC..spack("<I4",toc)..spack("<I4",na)..spack("<I4",0)..spack("<I4",0)local fp=0;local final=tcreat(4+ic+pcc)fp+=1;final[fp]=header
-if sstrChunk then fp+=1;final[fp]=sstrChunk end
-for i=1,ic do fp+=1;final[fp]=instChunks[i]end
--- HASH sits between INST and PROP in Roblox's internal RBXM format.
--- Compress it normally (it's ~22 KB and benefits from zstd).
-if sigChunks then for _,sc in ipairs(sigChunks)do
-if sc.name=="HASH" then fp+=1;final[fp]=makeChunk(sc.name,sc.payload,useZstd)end
-end end
-for i=1,pcc do fp+=1;final[fp]=propChunks[i]end
-fp+=1;final[fp]=prntChunk
--- SIGU/SIGN go after PRNT and are always stored uncompressed (cLen=0).
--- zstd can shave ~24 bytes off the 324-byte blobs, but Roblox always emits
--- them raw, so compressing them diverges from the original file structure.
-if sigChunks then for _,sc in ipairs(sigChunks)do
-if sc.name~="HASH" then fp+=1;final[fp]=sc.name..spack("<I4",0)..spack("<I4",#sc.payload)..spack("<I4",0)..sc.payload end
-end end
-fp+=1;final[fp]=endChunk
-return tconc(final)end
-local function serializeXml(roots,sharedStrs,sharedKeys,sigChunks)local lc=0;local lines={}lc+=1;lines[lc]='<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime"'..' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'..' xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd"'..' xmlns:roblox="http://www.roblox.com/roblox"'..' version="4">'
-if sigChunks then for _,sc in ipairs(sigChunks)do
--- Human-readable only: does not contain "RBXSIG:" so the tokenizer skips
--- it entirely (see the tokenizer's substring check) -- it carries no
--- round-trip information and is purely for a reader's benefit.
-if sc.entries then
-	local ids=tcreat(#sc.entries)
-	for i,e in ipairs(sc.entries)do ids[i]=tostring(e.publicKeyId)end
-	lc+=1;lines[lc]="<!-- "..sc.name.." publicKeyIds: "..tconc(ids,", ")..
-		(sc.entriesVerified and "" or "  [WARNING: entry layout did not round-trip -- raw bytes preserved, do not trust these IDs]").." -->"
-end
-lc+=1;lines[lc]="<!-- RBXSIG:"..sc.name..":"..base64Encode(sc.payload).." -->"
-end end
-local blobKeyCache={}if sharedKeys and sharedStrs then
-local usedKeys={}for idx,key in pairs(sharedKeys)do
-local blob=sharedStrs[idx]if blob and not blobKeyCache[blob]and not usedKeys[key]then
-blobKeyCache[blob]=key;usedKeys[key]=true
-end
-end
-end
-local function getBlobKey(blob)if not blobKeyCache[blob]then blobKeyCache[blob]=newBlobKey()end
-return blobKeyCache[blob]end
-local sharedBlobByMd5={}local function collectSharedBlobs(node)for pname,prop in pairs(node.properties)do
-if type(prop)=="table" and prop.typeId==0x1C and not CONTENT_PROPS[pname]then
-local idx=prop.value
-if type(idx)=="number" and sharedStrs and sharedStrs[idx]then
-local blob=sharedStrs[idx]sharedBlobByMd5[getBlobKey(blob)]=blob
-end
-end
-end
-local ch=node.children
-for i=1,#ch do collectSharedBlobs(ch[i])end
-end
-if sharedStrs then
-for i=1,#roots do collectSharedBlobs(roots[i])end
-end
-if next(sharedBlobByMd5)then
-lc+=1;lines[lc]="\t<SharedStrings>"
-for key,blob in pairs(sharedBlobByMd5)do
-local keyB64=base64Encode(key)local blobB64=base64Encode(blob)local nb=#blobB64
-local wc=0;local wrapped=tcreat(mceil(nb/76))for i=1,nb,76 do wc+=1;wrapped[wc]="\t\t\t"..ssub(blobB64,i,i+75)end
-lc+=1;lines[lc]='\t\t<SharedString md5="'..keyB64..'">'
-lc+=1;lines[lc]=tconc(wrapped,"\n")lc+=1;lines[lc]="\t\t</SharedString>"
-end
-lc+=1;lines[lc]="\t</SharedStrings>"
-end
-local tabCache=tcreat(8)for d=0,7 do tabCache[d]=srep("\t",d)end
-local function getTab(d)return tabCache[d]or srep("\t",d)end
-local wstack={}local wsp=0
-for _ri=#roots,1,-1 do wsp+=1;wstack[wsp]={n=roots[_ri],d=1}end
-while wsp>0 do
-local _entry=wstack[wsp];wsp-=1
-if _entry.close then lc+=1;lines[lc]=_entry.close
-else
-local node=_entry.n;local indent=_entry.d
-local tab=getTab(indent)local tab1=getTab(indent+1)local tab2=getTab(indent+2)lc+=1;lines[lc]=tab..'<Item class="'..xmlEscape(node.className)..'" referent="'..Converter.ReferentPrefix..node.referent..'">'
-lc+=1;lines[lc]=tab1.."<Properties>"
-local pnames={};local pnc=0
-for pname in pairs(node.properties)do pnc+=1;pnames[pnc]=pname end
-tsort(pnames)for pi=1,pnc do
-local pname=pnames[pi]local prop=node.properties[pname]local typeId,value
-if type(prop)=="table" and prop.typeId then
-typeId=prop.typeId;value=prop.value
-elseif type(prop)=="table" and prop.xmlTag then
-local rawTid=xmlTagToTypeId[prop.xmlTag]or 0x01
-typeId=rawTid
-local _wti=getType(typeId)value=_wti.readXml(prop.text,prop.sub or{})else continue end
-if typeId==0x01 and CONTENT_PROPS[pname] then
-typeId=0x22
-elseif typeId==0x1C or typeId==0x1E3 then
-local idx=type(value)=="number" and value or tonumber(value)or 0
-local blob=sharedStrs and sharedStrs[idx]or ""
-if CONTENT_PROPS[pname]then
-typeId=0x22;value=blob
-elseif typeId==0x1E3 then
-value=blob
-else
-value=base64Encode(getBlobKey(blob))end
-end
-local typeInfo=_wti or getType(typeId)_wti=nil;local tag=typeInfo.xmlTag
-local inner=typeInfo.writeXml(value)if inner~=nil then
-local encoded
-if typeId==0x1E4 or typeId==0x1D then
--- Always CDATA, never switch tag to BinaryString.
--- 0x1E4 = ProtectedString (plain Lua source); 0x1D = internal bytecode.
--- Both use <ProtectedString> in XML; 0x1D gets roblox:type="Bytecode" added below.
-local sv=tostring(inner or "")
-encoded="<![CDATA["..sv.."]]>"
-elseif typeId==0x01 or typeId==0x02 or typeId==0x03 or typeId==0x04
-or typeId==0x05 or typeId==0x0B or typeId==0x12 or typeId==0x15
-or typeId==0x16 or typeId==0x17 or typeId==0x1B or typeId==0x1C
-or typeId==0x21 then
-local sv=tostring(inner or "")if sv:find("[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\xFF]")then
-encoded=base64Encode(sv);tag="BinaryString"
-else encoded=xmlEscape(sv)end
-else
-encoded=inner
-end
-local extraAttr=typeId==0x1D and ' roblox:type="Bytecode"' or ""
-if typeId==0x1D then
--- Bytecode (0x1D) has no XML representation of its own -- it doesn't exist
--- in .rbxmx or public .rbxm at all -- so it's written out as a ProtectedString
--- (0x1E4/0x01), which is binary-layout-identical. This comment is a
--- human-readable note of that fact; the roblox:type="Bytecode" attribute
--- above is what XMLToBinary(..., true) actually reads to restore 0x1D on
--- the way back to binary (comments aren't parsed as data, only as a marker
--- for RBXSIG: see the tokenizer, so they can't carry the round-trip signal
--- themselves).
-lc+=1;lines[lc]=tab2.."<!-- InternalType=Bytecode (0x1D); requires InternalRbxm=true in XMLToBinary to convert back -->"
-end
-lc+=1;lines[lc]=tab2.."<"..tag..' name="'..pname..'"'..extraAttr..">"..encoded.."</"..tag..">"
-end
-end
-lc+=1;lines[lc]=tab1.."</Properties>"
--- push close-tag sentinel FIRST, then children in reverse (so first child is processed first)
-wsp+=1;wstack[wsp]={close=tab.."</Item>"}
-local ch=node.children
-for i=#ch,1,-1 do wsp+=1;wstack[wsp]={n=ch[i],d=indent+1}end
-end -- end of else-branch (entry.close)
-end -- end of while loop
 
-lc+=1;lines[lc]="</roblox>"
-return tconc(lines,"\n")end
--- internalRbxm (3rd arg): must be explicitly set to true to convert XML that
--- carries internal-RBXM-only markers (RBXSIG comments, roblox:type="Bytecode").
--- Without it, such input raises a clear error instead of silently producing
--- an internal-flavored binary the caller didn't ask for.
-function Converter.XMLToBinary(xmlString,useZstd,internalRbxm)assert(type(xmlString)=="string" and#xmlString>0,"XMLToBinary: expected a non-empty XML string")local roots,xmlSharedStrings,sigChunks=parseXml(xmlString)assert(#roots>0,"XMLToBinary: no instances found in XML string")return serializeBinary(roots,xmlSharedStrings,useZstd==true,sigChunks,internalRbxm==true)end
--- internalRbxm (2nd arg): must be explicitly set to true to convert a binary
--- .rbxm that contains internal-only data (a Bytecode property and/or
--- SIGN/SIGU/HASH chunks -- things Studio and the public API never produce or
--- accept). Without it, such input raises a clear error instead of silently
--- dropping/mangling that data.
-function Converter.BinaryToXML(binaryString,internalRbxm)assert(type(binaryString)=="string" and#binaryString>0,"BinaryToXML: expected a non-empty binary string")local roots,sharedStrs,sharedKeys,sigChunks=parseBinary(binaryString,internalRbxm==true)assert(#roots>0,"BinaryToXML: no instances found in binary string")return serializeXml(roots,sharedStrs,sharedKeys,sigChunks)end
--- ParseSignatureChunk / BuildSignatureChunk: direct access to a decompressed
--- SIGN or SIGU chunk's payload, for callers who want the entries without
--- going through the XML round-trip. Read-only container parsing -- this
--- does NOT compute, verify, or forge a signature; it only exposes the
--- publicKeyId/signature bytes that are already present in the file.
---
--- ParseSignatureChunk(payload) -> entries, verified
---   entries:  { {publicKeyId=<number>, signature=<64-byte string>}, ... }
---   verified: true if re-encoding `entries` reproduces `payload` exactly.
---             Always check this -- if false, the layout assumption above
---             didn't hold for this input and `entries` should not be trusted;
---             fall back to treating payload as an opaque blob.
-function Converter.ParseSignatureChunk(payload)
-	assert(type(payload)=="string" and#payload>0,"ParseSignatureChunk: expected a non-empty decompressed SIGN/SIGU payload")
-	local ok,entries=pcall(parseSigEntries,payload)
-	if not ok then return nil,false end
-	local ok2,rebuilt=pcall(buildSigEntries,entries)
-	return entries,ok2 and rebuilt==payload
-end
--- BuildSignatureChunk(entries) -> payload
---   Inverse of ParseSignatureChunk. entries must be
---   { {publicKeyId=<number>, signature=<string>}, ... } with signature
---   bytes taken from elsewhere (e.g. unmodified from a ParseSignatureChunk
---   call) -- this function only re-packs them, it cannot produce a
---   signature value that Roblox's client would trust.
-function Converter.BuildSignatureChunk(entries)
-	assert(type(entries)=="table","BuildSignatureChunk: expected an array of {publicKeyId, signature} entries")
-	for i,e in ipairs(entries)do
-		assert(type(e.publicKeyId)=="number",("BuildSignatureChunk: entries[%d].publicKeyId must be a number"):format(i))
-		assert(type(e.signature)=="string",("BuildSignatureChunk: entries[%d].signature must be a string"):format(i))
+local function Lz4Compress(Src)
+	local N=#Src
+	if N==0 then return "\x00" end
+	local Limit=N-12
+	local Source=BufFromString(Src)
+	local HtBits=16
+	while HtBits<20 and LSh(1,HtBits)<N do HtBits+=1 end
+	local HtSize=LSh(1,HtBits)
+	local HtShift=32-HtBits
+	local M=2654435761
+	local Ht=TCreate(HtSize,0)
+	local Prev=TCreate(N+1,0)
+	local MaxDepth=16
+	local Out=BufCreate(N+MFloor(N/255)+64)
+	local Oc=0
+	local Anchor=1
+	local Ip=1
+	while Ip<=Limit do
+		local I0=Ip-1
+		local Lo=BAnd(ReadU16(Source,I0)*M,0xFFFFFFFF)
+		local Hi=BAnd(ReadU16(Source,I0+2)*M,0xFFFFFFFF)
+		local H=Rsh(BAnd(Lo+LSh(Hi,16),0xFFFFFFFF),HtShift)+1
+		local Word=ReadU32(Source,I0)
+		Prev[Ip]=Ht[H];Ht[H]=Ip
+		local BestMl=3
+		local BestRef=0
+		local MaxMl=N-4-Ip
+		local Pos=Prev[Ip]
+		local Depth=0
+		while Pos>0 and Depth<MaxDepth do
+			if Ip-Pos>65535 then break end
+			local P0=Pos-1
+			if ReadU32(Source,P0)==Word then
+				local Ml=4
+				while Ml+8<=MaxMl and ReadU32(Source,I0+Ml)==ReadU32(Source,P0+Ml) and ReadU32(Source,I0+Ml+4)==ReadU32(Source,P0+Ml+4) do Ml+=8 end
+				while Ml<MaxMl and ReadU8(Source,I0+Ml)==ReadU8(Source,P0+Ml) do Ml+=1 end
+				if Ml>BestMl then
+					BestMl=Ml;BestRef=Pos
+					if Ml>=MaxMl then break end
+				end
+			end
+			Pos=Prev[Pos];Depth+=1
+		end
+		if BestRef>0 then
+			local Ll=Ip-Anchor
+			local Ml4=BestMl-4
+			local Offset=Ip-BestRef
+			WriteU8(Out,Oc,MMin(Ll,15)*16+MMin(Ml4,15));Oc+=1
+			if Ll>=15 then
+				local R=Ll-15
+				while R>=255 do WriteU8(Out,Oc,255);Oc+=1;R-=255 end
+				WriteU8(Out,Oc,R);Oc+=1
+			end
+			if Ll>0 then
+				BufCopy(Out,Oc,Source,Anchor-1,Ll)
+				Oc+=Ll
+			end
+			WriteU8(Out,Oc,Offset%256)
+			WriteU8(Out,Oc+1,MFloor(Offset/256))
+			Oc+=2
+			if Ml4>=15 then
+				local R=Ml4-15
+				while R>=255 do WriteU8(Out,Oc,255);Oc+=1;R-=255 end
+				WriteU8(Out,Oc,R);Oc+=1
+			end
+			Ip=Ip+BestMl
+			Anchor=Ip
+		else
+			Ip+=1
+		end
 	end
-	return buildSigEntries(entries)
+	local Ll=N-Anchor+1
+	WriteU8(Out,Oc,MMin(Ll,15)*16);Oc+=1
+	if Ll>=15 then
+		local R=Ll-15
+		while R>=255 do WriteU8(Out,Oc,255);Oc+=1;R-=255 end
+		WriteU8(Out,Oc,R);Oc+=1
+	end
+	if Ll>0 then
+		BufCopy(Out,Oc,Source,Anchor-1,Ll)
+		Oc+=Ll
+	end
+	return BufReadString(Out,0,Oc)
 end
--- FixStudioXml: strips service class identity from any rbxmx/rbxm so it can be
--- safely inserted into a live DataModel without colliding with existing services.
--- For binary: patches only INST chunks (class name + isService flag), all other
--- chunks (PROP, SSTR, PRNT, META, END) are kept byte-for-byte identical.
--- For XML:    scans and rewrites <Item class="ServiceName" tags in markup only,
---             skipping <![CDATA[...]]> blocks so script source is never touched.
-function Converter.FixStudioXml(input)
-	assert(type(input)=="string" and #input>0,"FixStudioXml: expected a non-empty string")
-	local isBinary=ssub(input,1,16)==RBX_MAGIC
-	if isBinary then
-		-- Binary path: walk chunks, patch INST payloads where className is a service
-		local parts={};local pc=0
-		-- header = 16-byte magic + I4 typeCount + I4 instCount + 8 reserved = 32 bytes
-		local headerSize=32
-		pc+=1;parts[pc]=ssub(input,1,headerSize)
-		local pos=headerSize+1
-		local n=#input
-		while pos<=n do
-			if pos+15>n then pc+=1;parts[pc]=ssub(input,pos);break end
-			local chunkName=ssub(input,pos,pos+3)
-			local cLen=sunpack("<I4",input,pos+4)
-			local uLen=sunpack("<I4",input,pos+8)
-			local dataPos=pos+16
-			local dataSize=cLen>0 and cLen or uLen
-			local nextPos=dataPos+dataSize
-			if ssub(chunkName,1,3)=="END" then pc+=1;parts[pc]=ssub(input,pos);break end
-			local patched=false
-			if chunkName=="INST" then
-				-- Internal RBXMs use Zstd per-chunk; detect before falling back to LZ4.
-				-- We also track which algorithm was used so we re-emit with the same one,
-				-- keeping every non-INST chunk byte-identical to the original.
-				local payload
-				local chunkIsZstd=false
-				if cLen>0 then
-					local raw=ssub(input,dataPos,dataPos+cLen-1)
-					if ssub(raw,1,4)==ZSTD_MAGIC then
-						chunkIsZstd=true
-						local ok,r=pcall(zstdDecompress,raw)
-						if ok then payload=r end
+
+local ZstdMagic="\x28\xb5\x2f\xfd"
+
+local function ZstdDecompress(Src)
+	return buffer.tostring(EncodingService:DecompressBuffer(BufFromString(Src),Enum.CompressionAlgorithm.Zstd))
+end
+
+local function ZstdCompress(Src)
+	local Buf=BufFromString(Src)
+	local Encoded=HttpService:JSONEncode(Buf)
+	local ZBase64=Encoded:match('"zbase64":"(.-)"')
+	if ZBase64 then return Base64Decode(ZBase64) end
+	return buffer.tostring(EncodingService:CompressBuffer(Buf,Enum.CompressionAlgorithm.Zstd,3))
+end
+
+local function ZzDec(V)
+	return BAnd(V,1)==0 and Rsh(V,1) or -(Rsh(V,1)+1)
+end
+
+local function ZzEnc(V)
+	return V>=0 and V*2 or -V*2-1
+end
+
+local Scratch=BufCreate(8)
+
+local function ColsU32(Buf,Off,N)
+	local Out=TCreate(N)
+	local N2,N3=N*2,N*3
+	for I=1,N do
+		local P=Off+I-1
+		Out[I]=ReadU8(Buf,P)*0x1000000+ReadU8(Buf,P+N)*0x10000+ReadU8(Buf,P+N2)*0x100+ReadU8(Buf,P+N3)
+	end
+	return Out
+end
+
+local function ColsI32(Buf,Off,N)
+	local Out=TCreate(N)
+	local N2,N3=N*2,N*3
+	for I=1,N do
+		local P=Off+I-1
+		Out[I]=ZzDec(ReadU8(Buf,P)*0x1000000+ReadU8(Buf,P+N)*0x10000+ReadU8(Buf,P+N2)*0x100+ReadU8(Buf,P+N3))
+	end
+	return Out
+end
+
+local function ColsRef(Buf,Off,N)
+	local Out=TCreate(N)
+	local N2,N3=N*2,N*3
+	local Acc=0
+	for I=1,N do
+		local P=Off+I-1
+		Acc+=ZzDec(ReadU8(Buf,P)*0x1000000+ReadU8(Buf,P+N)*0x10000+ReadU8(Buf,P+N2)*0x100+ReadU8(Buf,P+N3))
+		Out[I]=Acc
+	end
+	return Out
+end
+
+local function ColsF32(Buf,Off,N)
+	local Out=TCreate(N)
+	local N2,N3=N*2,N*3
+	for I=1,N do
+		local P=Off+I-1
+		local Raw=ReadU8(Buf,P)*0x1000000+ReadU8(Buf,P+N)*0x10000+ReadU8(Buf,P+N2)*0x100+ReadU8(Buf,P+N3)
+		WriteU32(Scratch,0,BOr(Rsh(Raw,1),LSh(BAnd(Raw,1),31)))
+		Out[I]=ReadF32(Scratch,0)
+	end
+	return Out
+end
+
+local function DeinterleaveU32(Data,N) return ColsU32(BufFromString(Data),0,N) end
+local function DeinterleaveI32(Data,N) return ColsI32(BufFromString(Data),0,N) end
+local function DeinterleaveRef(Data,N) return ColsRef(BufFromString(Data),0,N) end
+local function DeinterleaveF32(Data,N) return ColsF32(BufFromString(Data),0,N) end
+
+local function InterleaveU32(Vals)
+	local N=#Vals
+	local N2,N3=N*2,N*3
+	local Buf=BufCreate(N*4)
+	for I=1,N do
+		local R=(Vals[I] or 0)%0x100000000
+		local J=I-1
+		WriteU8(Buf,J,Rsh(R,24))
+		WriteU8(Buf,N+J,BAnd(Rsh(R,16),255))
+		WriteU8(Buf,N2+J,BAnd(Rsh(R,8),255))
+		WriteU8(Buf,N3+J,BAnd(R,255))
+	end
+	return BufToString(Buf)
+end
+
+local function InterleaveI32(Vals)
+	local N=#Vals
+	local N2,N3=N*2,N*3
+	local Buf=BufCreate(N*4)
+	for I=1,N do
+		local R=ZzEnc(Vals[I])%0x100000000
+		local J=I-1
+		WriteU8(Buf,J,Rsh(R,24))
+		WriteU8(Buf,N+J,BAnd(Rsh(R,16),255))
+		WriteU8(Buf,N2+J,BAnd(Rsh(R,8),255))
+		WriteU8(Buf,N3+J,BAnd(R,255))
+	end
+	return BufToString(Buf)
+end
+
+local function InterleaveRef(Refs)
+	local N=#Refs
+	local Deltas=TCreate(N)
+	local Prev=0
+	for I=1,N do
+		local V=Refs[I]
+		Deltas[I]=V-Prev
+		Prev=V
+	end
+	return InterleaveI32(Deltas)
+end
+
+local function InterleaveF32(Vals)
+	local N=#Vals
+	local N2,N3=N*2,N*3
+	local Buf=BufCreate(N*4)
+	for I=1,N do
+		WriteF32(Scratch,0,Vals[I])
+		local Bits=ReadU32(Scratch,0)
+		local Raw=BOr(LSh(Bits,1),Rsh(Bits,31))%0x100000000
+		local J=I-1
+		WriteU8(Buf,J,Rsh(Raw,24))
+		WriteU8(Buf,N+J,BAnd(Rsh(Raw,16),255))
+		WriteU8(Buf,N2+J,BAnd(Rsh(Raw,8),255))
+		WriteU8(Buf,N3+J,BAnd(Raw,255))
+	end
+	return BufToString(Buf)
+end
+
+local function ReadStrings(Data,N)
+	local Buf=BufFromString(Data)
+	local Out=TCreate(N)
+	local P=0
+	for I=1,N do
+		local Len=ReadU32(Buf,P)
+		Out[I]=BufReadString(Buf,P+4,Len)
+		P+=4+Len
+	end
+	return Out
+end
+
+local function WriteStrings(Vals)
+	local N=#Vals
+	local Total=N*4
+	for I=1,N do Total+=#(Vals[I] or "") end
+	local Buf=BufCreate(Total)
+	local P=0
+	for I=1,N do
+		local V=Vals[I] or ""
+		local Len=#V
+		WriteU32(Buf,P,Len)
+		if Len>0 then BufWriteString(Buf,P+4,V) end
+		P+=4+Len
+	end
+	return BufToString(Buf)
+end
+
+local function ReadBytes(Data,N)
+	local Buf=BufFromString(Data)
+	local Out=TCreate(N)
+	for I=1,N do Out[I]=ReadU8(Buf,I-1) end
+	return Out
+end
+
+local function WriteBytes(Vals)
+	local N=#Vals
+	local Buf=BufCreate(N)
+	for I=1,N do WriteU8(Buf,I-1,(Vals[I] or 0)%256) end
+	return BufToString(Buf)
+end
+
+local CFIdentity={1,0,0,0,1,0,0,0,1}
+local CFSpecial={
+	[0x02]={1,0,0,0,1,0,0,0,1},[0x03]={1,0,0,0,0,-1,0,1,0},[0x05]={1,0,0,0,-1,0,0,0,-1},[0x06]={1,0,0,0,0,1,0,-1,0},
+	[0x07]={0,1,0,1,0,0,0,0,-1},[0x09]={0,0,1,1,0,0,0,1,0},[0x0A]={0,-1,0,1,0,0,0,0,1},[0x0C]={0,0,-1,1,0,0,0,-1,0},
+	[0x0D]={0,1,0,0,0,1,1,0,0},[0x0E]={0,0,-1,0,1,0,1,0,0},[0x10]={0,-1,0,0,0,-1,1,0,0},[0x11]={0,0,1,0,-1,0,1,0,0},
+	[0x14]={-1,0,0,0,1,0,0,0,-1},[0x15]={-1,0,0,0,0,1,0,1,0},[0x17]={-1,0,0,0,-1,0,0,0,1},[0x18]={-1,0,0,0,0,-1,0,-1,0},
+	[0x19]={0,1,0,-1,0,0,0,0,1},[0x1B]={0,0,-1,-1,0,0,0,1,0},[0x1C]={0,-1,0,-1,0,0,0,0,-1},[0x1E]={0,0,1,-1,0,0,0,-1,0},
+	[0x1F]={0,1,0,0,0,-1,-1,0,0},[0x20]={0,0,1,0,1,0,-1,0,0},[0x22]={0,-1,0,0,0,1,-1,0,0},[0x23]={0,0,-1,0,-1,0,-1,0,0},
+}
+
+local CFSpecialLookup={}
+for Id,R in Pairs(CFSpecial) do
+	local Key=0
+	for I=1,9 do Key=Key*3+R[I]+1 end
+	CFSpecialLookup[Key]=Id
+end
+
+local function FindCFSpecial(R)
+	local Key=0
+	for I=1,9 do
+		local V=R[I] or 0
+		local Ri=MFloor(V+0.5)
+		if MAbs(V-Ri)>1e-4 or Ri<-1 or Ri>1 then return nil end
+		Key=Key*3+Ri+1
+	end
+	return CFSpecialLookup[Key]
+end
+
+local function XmlUnescape(S)
+	return (S:gsub("&amp;","&"):gsub("&lt;","<"):gsub("&gt;",">"):gsub("&quot;",'"'):gsub("&apos;","'"))
+end
+
+local function XmlEscape(S)
+	return (ToString(S):gsub("&","&amp;"):gsub("<","&lt;"):gsub(">","&gt;"))
+end
+
+local function SafeF(V)
+	if Type(V)~="number" or V~=V or MAbs(V)==Huge then return "0" end
+	return SFmt("%.9g",V)
+end
+
+local function PackRotation(R)
+	return SPack("<Bfffffffff",0,R[1] or 0,R[2] or 0,R[3] or 0,R[4] or 0,R[5] or 0,R[6] or 0,R[7] or 0,R[8] or 0,R[9] or 0)
+end
+
+local function CFrameXml(V,Wrap)
+	local R=V.R or CFIdentity
+	return "<X>"..SafeF(V.X).."</X><Y>"..SafeF(V.Y).."</Y><Z>"..SafeF(V.Z).."</Z>".."<R00>"..SafeF(R[1]).."</R00><R01>"..SafeF(R[2]).."</R01><R02>"..SafeF(R[3]).."</R02>".."<R10>"..SafeF(R[4]).."</R10><R11>"..SafeF(R[5]).."</R11><R12>"..SafeF(R[6]).."</R12>".."<R20>"..SafeF(R[7]).."</R20><R21>"..SafeF(R[8]).."</R21><R22>"..SafeF(R[9]).."</R22>"
+end
+
+local PropType={}
+
+PropType[0x01]={Name="String",ReadBin=ReadStrings,WriteBin=WriteStrings,XmlTag="string",ReadXml=function(S) return S end,WriteXml=function(V) return ToString(V) end}
+
+PropType[0x02]={Name="Bool",ReadBin=function(Data,N)
+	local Buf=BufFromString(Data)
+	local Out=TCreate(N)
+	for I=1,N do Out[I]=ReadU8(Buf,I-1)~=0 end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Buf=BufCreate(N)
+	for I=1,N do
+		if Vals[I] then WriteU8(Buf,I-1,1) end
+	end
+	return BufToString(Buf)
+end,XmlTag="bool",ReadXml=function(S) return S=="true" end,WriteXml=function(V) return V and "true" or "false" end}
+
+PropType[0x03]={Name="Int",ReadBin=DeinterleaveI32,WriteBin=InterleaveI32,XmlTag="int",ReadXml=function(S) return ToNumber(S) or 0 end,WriteXml=function(V) return ToString(MFloor(V or 0)) end}
+
+PropType[0x04]={Name="Float",ReadBin=DeinterleaveF32,WriteBin=InterleaveF32,XmlTag="float",ReadXml=function(S) return ToNumber(S) or 0 end,WriteXml=function(V) return SafeF(V) end}
+
+PropType[0x05]={Name="Double",ReadBin=function(Data,N)
+	local Out=TCreate(N)
+	local P=1
+	for I=1,N do Out[I],P=SUnpack("<d",Data,P) end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Parts=TCreate(N)
+	for I=1,N do Parts[I]=SPack("<d",Vals[I]) end
+	return TConcat(Parts)
+end,XmlTag="double",ReadXml=function(S) return ToNumber(S) or 0 end,WriteXml=function(V) return SFmt("%.17g",V) end}
+
+PropType[0x06]={Name="UDim",ReadBin=function(Data,N)
+	local Buf=BufFromString(Data)
+	local Sc=ColsF32(Buf,0,N)
+	local Of=ColsI32(Buf,N*4,N)
+	local Out=TCreate(N)
+	for I=1,N do Out[I]={Scale=Sc[I],Offset=Of[I]} end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Sc=TCreate(N)
+	local Of=TCreate(N)
+	for I=1,N do Sc[I]=Vals[I].Scale;Of[I]=Vals[I].Offset end
+	return InterleaveF32(Sc)..InterleaveI32(Of)
+end,XmlTag="UDim",ReadXml=function(_,Sub) return {Scale=ToNumber(Sub.S or "0"),Offset=ToNumber(Sub.O or "0")} end,WriteXml=function(V) return SFmt("<S>%g</S><O>%d</O>",V.Scale,V.Offset) end}
+
+PropType[0x07]={Name="UDim2",ReadBin=function(Data,N)
+	local Buf=BufFromString(Data)
+	local Xs=ColsF32(Buf,0,N)
+	local Ys=ColsF32(Buf,N*4,N)
+	local Xo=ColsI32(Buf,N*8,N)
+	local Yo=ColsI32(Buf,N*12,N)
+	local Out=TCreate(N)
+	for I=1,N do Out[I]={XScale=Xs[I],YScale=Ys[I],XOffset=Xo[I],YOffset=Yo[I]} end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Xs,Ys,Xo,Yo=TCreate(N),TCreate(N),TCreate(N),TCreate(N)
+	for I=1,N do
+		local V=Vals[I]
+		Xs[I]=V.XScale;Ys[I]=V.YScale;Xo[I]=V.XOffset;Yo[I]=V.YOffset
+	end
+	return InterleaveF32(Xs)..InterleaveF32(Ys)..InterleaveI32(Xo)..InterleaveI32(Yo)
+end,XmlTag="UDim2",ReadXml=function(_,Sub) return {XScale=ToNumber(Sub.XS or "0"),XOffset=ToNumber(Sub.XO or "0"),YScale=ToNumber(Sub.YS or "0"),YOffset=ToNumber(Sub.YO or "0")} end,WriteXml=function(V) return SFmt("<XS>%g</XS><XO>%d</XO><YS>%g</YS><YO>%d</YO>",V.XScale,V.XOffset,V.YScale,V.YOffset) end}
+
+PropType[0x08]={Name="Ray",ReadBin=function(Data,N)
+	local Out=TCreate(N)
+	local P=1
+	for I=1,N do
+		local Ox,Oy,Oz,Dx,Dy,Dz,Np=SUnpack("<ffffff",Data,P)
+		P=Np
+		Out[I]={Ox=Ox,Oy=Oy,Oz=Oz,Dx=Dx,Dy=Dy,Dz=Dz}
+	end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Parts=TCreate(N)
+	for I=1,N do
+		local V=Vals[I]
+		Parts[I]=SPack("<ffffff",V.Ox,V.Oy,V.Oz,V.Dx,V.Dy,V.Dz)
+	end
+	return TConcat(Parts)
+end,XmlTag="Ray",ReadXml=function(_,Sub)
+	local O=Type(Sub.origin)=="table" and Sub.origin or {}
+	local D=Type(Sub.direction)=="table" and Sub.direction or {}
+	return {Ox=ToNumber(O.X or "0"),Oy=ToNumber(O.Y or "0"),Oz=ToNumber(O.Z or "0"),Dx=ToNumber(D.X or "0"),Dy=ToNumber(D.Y or "0"),Dz=ToNumber(D.Z or "0")}
+end,WriteXml=function(V) return SFmt("<origin><X>%g</X><Y>%g</Y><Z>%g</Z></origin><direction><X>%g</X><Y>%g</Y><Z>%g</Z></direction>",V.Ox,V.Oy,V.Oz,V.Dx,V.Dy,V.Dz) end}
+
+PropType[0x09]={Name="Faces",ReadBin=ReadBytes,WriteBin=WriteBytes,XmlTag="Faces",ReadXml=function(_,Sub)
+	local V=0
+	if Sub.Right=="true" then V+=1 end
+	if Sub.Top=="true" then V+=2 end
+	if Sub.Back=="true" then V+=4 end
+	if Sub.Left=="true" then V+=8 end
+	if Sub.Bottom=="true" then V+=16 end
+	if Sub.Front=="true" then V+=32 end
+	return V
+end,WriteXml=function(V)
+	local function Flag(Mask) return BAnd(V,Mask)~=0 and "true" or "false" end
+	return SFmt("<Right>%s</Right><Top>%s</Top><Back>%s</Back><Left>%s</Left><Bottom>%s</Bottom><Front>%s</Front>",Flag(1),Flag(2),Flag(4),Flag(8),Flag(16),Flag(32))
+end}
+
+PropType[0x0A]={Name="Axes",ReadBin=ReadBytes,WriteBin=WriteBytes,XmlTag="Axes",ReadXml=function(_,Sub)
+	local V=0
+	if Sub.X=="true" then V+=4 end
+	if Sub.Y=="true" then V+=2 end
+	if Sub.Z=="true" then V+=1 end
+	return V
+end,WriteXml=function(V)
+	local function Flag(Mask) return BAnd(V,Mask)~=0 and "true" or "false" end
+	return SFmt("<X>%s</X><Y>%s</Y><Z>%s</Z>",Flag(4),Flag(2),Flag(1))
+end}
+
+PropType[0x0B]={Name="BrickColor",ReadBin=DeinterleaveU32,WriteBin=InterleaveU32,XmlTag="BrickColor",ReadXml=function(S) return ToNumber(S) or 0 end,WriteXml=function(V) return ToString(MFloor(V or 0)) end}
+
+PropType[0x0C]={Name="Color3",ReadBin=function(Data,N)
+	local Buf=BufFromString(Data)
+	local Rs=ColsF32(Buf,0,N)
+	local Gs=ColsF32(Buf,N*4,N)
+	local Bs=ColsF32(Buf,N*8,N)
+	local Out=TCreate(N)
+	for I=1,N do Out[I]={R=Rs[I],G=Gs[I],B=Bs[I]} end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Rs,Gs,Bs=TCreate(N),TCreate(N),TCreate(N)
+	for I=1,N do
+		local V=Vals[I]
+		Rs[I]=V.R;Gs[I]=V.G;Bs[I]=V.B
+	end
+	return InterleaveF32(Rs)..InterleaveF32(Gs)..InterleaveF32(Bs)
+end,XmlTag="Color3",ReadXml=function(S,Sub)
+	if Sub and Sub.R then
+		return {R=ToNumber(Sub.R or "0"),G=ToNumber(Sub.G or "0"),B=ToNumber(Sub.B or "0")}
+	end
+	local Packed=ToNumber(S) or 0
+	return {R=BAnd(Rsh(Packed,16),0xFF)/255,G=BAnd(Rsh(Packed,8),0xFF)/255,B=BAnd(Packed,0xFF)/255}
+end,WriteXml=function(V) return SFmt("<R>%.9g</R><G>%.9g</G><B>%.9g</B>",V.R,V.G,V.B) end}
+
+PropType[0x0D]={Name="Vector2",ReadBin=function(Data,N)
+	local Buf=BufFromString(Data)
+	local Xs=ColsF32(Buf,0,N)
+	local Ys=ColsF32(Buf,N*4,N)
+	local Out=TCreate(N)
+	for I=1,N do Out[I]={X=Xs[I],Y=Ys[I]} end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Xs,Ys=TCreate(N),TCreate(N)
+	for I=1,N do Xs[I]=Vals[I].X;Ys[I]=Vals[I].Y end
+	return InterleaveF32(Xs)..InterleaveF32(Ys)
+end,XmlTag="Vector2",ReadXml=function(_,Sub) return {X=ToNumber(Sub.X or "0"),Y=ToNumber(Sub.Y or "0")} end,WriteXml=function(V) return SFmt("<X>%.9g</X><Y>%.9g</Y>",V.X,V.Y) end}
+
+PropType[0x0E]={Name="Vector3",ReadBin=function(Data,N)
+	local Buf=BufFromString(Data)
+	local Xs=ColsF32(Buf,0,N)
+	local Ys=ColsF32(Buf,N*4,N)
+	local Zs=ColsF32(Buf,N*8,N)
+	local Out=TCreate(N)
+	for I=1,N do Out[I]={X=Xs[I],Y=Ys[I],Z=Zs[I]} end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Xs,Ys,Zs=TCreate(N),TCreate(N),TCreate(N)
+	for I=1,N do
+		local V=Vals[I]
+		Xs[I]=V.X;Ys[I]=V.Y;Zs[I]=V.Z
+	end
+	return InterleaveF32(Xs)..InterleaveF32(Ys)..InterleaveF32(Zs)
+end,XmlTag="Vector3",ReadXml=function(_,Sub) return {X=ToNumber(Sub.X or "0"),Y=ToNumber(Sub.Y or "0"),Z=ToNumber(Sub.Z or "0")} end,WriteXml=function(V)
+	return "<X>"..SafeF(V.X).."</X><Y>"..SafeF(V.Y).."</Y><Z>"..SafeF(V.Z).."</Z>"
+end}
+
+PropType[0x10]={Name="CFrame",ReadBin=function(Data,N)
+	local Buf=BufFromString(Data)
+	local P=1
+	local Rotations=TCreate(N)
+	for I=1,N do
+		local Spec=ReadU8(Buf,P-1);P+=1
+		if Spec==0 then
+			local R1,R2,R3,R4,R5,R6,R7,R8,R9,Np=SUnpack("<fffffffff",Data,P)
+			Rotations[I]={R1,R2,R3,R4,R5,R6,R7,R8,R9}
+			P=Np
+		else
+			Rotations[I]=CFSpecial[Spec] or CFIdentity
+		end
+	end
+	local Xs=ColsF32(Buf,P-1,N)
+	local Ys=ColsF32(Buf,P-1+N*4,N)
+	local Zs=ColsF32(Buf,P-1+N*8,N)
+	local Out=TCreate(N)
+	for I=1,N do Out[I]={R=Rotations[I],X=Xs[I],Y=Ys[I],Z=Zs[I]} end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local PerInst=TCreate(N)
+	local Xs,Ys,Zs=TCreate(N),TCreate(N),TCreate(N)
+	for I=1,N do
+		local V=Vals[I]
+		local R=V.R or CFIdentity
+		local SpecId=FindCFSpecial(R)
+		PerInst[I]=SpecId and Chr[SpecId] or PackRotation(R)
+		Xs[I]=V.X or 0;Ys[I]=V.Y or 0;Zs[I]=V.Z or 0
+	end
+	return TConcat(PerInst)..InterleaveF32(Xs)..InterleaveF32(Ys)..InterleaveF32(Zs)
+end,XmlTag="CoordinateFrame",ReadXml=function(_,Sub)
+	return {X=ToNumber(Sub.X or "0"),Y=ToNumber(Sub.Y or "0"),Z=ToNumber(Sub.Z or "0"),R={ToNumber(Sub.R00 or "1"),ToNumber(Sub.R01 or "0"),ToNumber(Sub.R02 or "0"),ToNumber(Sub.R10 or "0"),ToNumber(Sub.R11 or "1"),ToNumber(Sub.R12 or "0"),ToNumber(Sub.R20 or "0"),ToNumber(Sub.R21 or "0"),ToNumber(Sub.R22 or "1")}}
+end,WriteXml=function(V) return CFrameXml(V) end}
+
+PropType[0x12]={Name="Enum",ReadBin=DeinterleaveU32,WriteBin=InterleaveU32,XmlTag="token",ReadXml=function(S) return ToNumber(S) or 0 end,WriteXml=function(V) return ToString(MFloor(V or 0)) end}
+
+PropType[0x13]={Name="Referent",ReadBin=DeinterleaveRef,WriteBin=InterleaveRef,XmlTag="Ref",ReadXml=function(S)
+	if not S or S=="null" or S=="" then return -1 end
+	return ToNumber(S) or -1
+end,WriteXml=function(V) return (not V or V==-1 or V<0) and "null" or (Converter.ReferentPrefix..ToString(V)) end}
+
+PropType[0x14]={Name="Vector3int16",ReadBin=function(Data,N)
+	local Out=TCreate(N)
+	local P=1
+	for I=1,N do
+		local X,Y,Z,Np=SUnpack("<i2i2i2",Data,P)
+		P=Np
+		Out[I]={X=X,Y=Y,Z=Z}
+	end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Parts=TCreate(N)
+	for I=1,N do
+		local V=Vals[I]
+		Parts[I]=SPack("<i2i2i2",V.X or 0,V.Y or 0,V.Z or 0)
+	end
+	return TConcat(Parts)
+end,XmlTag="Vector3int16",ReadXml=function(_,Sub) return {X=ToNumber(Sub.X or "0"),Y=ToNumber(Sub.Y or "0"),Z=ToNumber(Sub.Z or "0")} end,WriteXml=function(V) return SFmt("<X>%d</X><Y>%d</Y><Z>%d</Z>",V.X,V.Y,V.Z) end}
+
+PropType[0x15]={Name="NumberSequence",ReadBin=function(Data,N)
+	local Out=TCreate(N)
+	local P=1
+	for I=1,N do
+		local Count,Np=SUnpack("<I4",Data,P)
+		P=Np
+		local Kps=TCreate(Count)
+		for J=1,Count do
+			local T,V,E,Np2=SUnpack("<fff",Data,P)
+			P=Np2
+			Kps[J]={T=T,V=V,E=E}
+		end
+		Out[I]=Kps
+	end
+	return Out
+end,WriteBin=function(Vals)
+	local Nv=#Vals
+	local Pc=0
+	local Parts=TCreate(Nv*4)
+	for I=1,Nv do
+		local Kps=Vals[I]
+		local Nk=#Kps
+		Pc+=1;Parts[Pc]=SPack("<I4",Nk)
+		for J=1,Nk do
+			local Kp=Kps[J]
+			Pc+=1;Parts[Pc]=SPack("<fff",Kp.T,Kp.V,Kp.E)
+		end
+	end
+	return TConcat(Parts)
+end,XmlTag="NumberSequence",ReadXml=function(S)
+	local Kps={}
+	local Kc=0
+	for T,V,E in (S.." "):gmatch("(%S+)%s+(%S+)%s+(%S+)%s+") do
+		Kc+=1;Kps[Kc]={T=ToNumber(T),V=ToNumber(V),E=ToNumber(E)}
+	end
+	return Kps
+end,WriteXml=function(V)
+	local N=#V
+	local Parts=TCreate(N)
+	for I=1,N do
+		local Kp=V[I]
+		Parts[I]=SFmt("%g %g %g ",Kp.T,Kp.V,Kp.E)
+	end
+	return TConcat(Parts)
+end}
+
+PropType[0x16]={Name="ColorSequence",ReadBin=function(Data,N)
+	local Out=TCreate(N)
+	local P=1
+	for I=1,N do
+		local Count,Np=SUnpack("<I4",Data,P)
+		P=Np
+		local Kps=TCreate(Count)
+		for J=1,Count do
+			local T,R,G,B,E,Np2=SUnpack("<fffff",Data,P)
+			P=Np2
+			Kps[J]={T=T,R=R,G=G,B=B,E=E}
+		end
+		Out[I]=Kps
+	end
+	return Out
+end,WriteBin=function(Vals)
+	local Nv=#Vals
+	local Pc=0
+	local Parts=TCreate(Nv*4)
+	for I=1,Nv do
+		local Kps=Vals[I]
+		local Nk=#Kps
+		Pc+=1;Parts[Pc]=SPack("<I4",Nk)
+		for J=1,Nk do
+			local Kp=Kps[J]
+			Pc+=1;Parts[Pc]=SPack("<fffff",Kp.T,Kp.R,Kp.G,Kp.B,Kp.E)
+		end
+	end
+	return TConcat(Parts)
+end,XmlTag="ColorSequence",ReadXml=function(S)
+	local Kps={}
+	local Kc=0
+	for T,R,G,B,E in (S.." "):gmatch("(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+(%S+)%s+") do
+		Kc+=1;Kps[Kc]={T=ToNumber(T),R=ToNumber(R),G=ToNumber(G),B=ToNumber(B),E=ToNumber(E)}
+	end
+	return Kps
+end,WriteXml=function(V)
+	local N=#V
+	local Parts=TCreate(N)
+	for I=1,N do
+		local Kp=V[I]
+		Parts[I]=SFmt("%g %g %g %g %g ",Kp.T,Kp.R,Kp.G,Kp.B,Kp.E)
+	end
+	return TConcat(Parts)
+end}
+
+PropType[0x17]={Name="NumberRange",ReadBin=function(Data,N)
+	local Out=TCreate(N)
+	local P=1
+	for I=1,N do
+		local Mn,Mx,Np=SUnpack("<ff",Data,P)
+		P=Np
+		Out[I]={Min=Mn,Max=Mx}
+	end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Parts=TCreate(N)
+	for I=1,N do
+		local V=Vals[I]
+		Parts[I]=SPack("<ff",V.Min,V.Max)
+	end
+	return TConcat(Parts)
+end,XmlTag="NumberRange",ReadXml=function(S)
+	local A,B=S:match("(%S+)%s+(%S+)")
+	return {Min=ToNumber(A or "0"),Max=ToNumber(B or "1")}
+end,WriteXml=function(V) return SFmt("%g %g ",V.Min,V.Max) end}
+
+PropType[0x18]={Name="Rect",ReadBin=function(Data,N)
+	local Buf=BufFromString(Data)
+	local MnX=ColsF32(Buf,0,N)
+	local MnY=ColsF32(Buf,N*4,N)
+	local MxX=ColsF32(Buf,N*8,N)
+	local MxY=ColsF32(Buf,N*12,N)
+	local Out=TCreate(N)
+	for I=1,N do Out[I]={MinX=MnX[I],MinY=MnY[I],MaxX=MxX[I],MaxY=MxY[I]} end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local MnX,MnY,MxX,MxY=TCreate(N),TCreate(N),TCreate(N),TCreate(N)
+	for I=1,N do
+		local V=Vals[I]
+		MnX[I]=V.MinX;MnY[I]=V.MinY;MxX[I]=V.MaxX;MxY[I]=V.MaxY
+	end
+	return InterleaveF32(MnX)..InterleaveF32(MnY)..InterleaveF32(MxX)..InterleaveF32(MxY)
+end,XmlTag="Rect2D",ReadXml=function(_,Sub)
+	local Mn=Type(Sub.min)=="table" and Sub.min or {}
+	local Mx=Type(Sub.max)=="table" and Sub.max or {}
+	return {MinX=ToNumber(Mn.X or "0"),MinY=ToNumber(Mn.Y or "0"),MaxX=ToNumber(Mx.X or "0"),MaxY=ToNumber(Mx.Y or "0")}
+end,WriteXml=function(V) return SFmt("<min><X>%g</X><Y>%g</Y></min><max><X>%g</X><Y>%g</Y></max>",V.MinX,V.MinY,V.MaxX,V.MaxY) end}
+
+PropType[0x19]={Name="PhysicalProperties",ReadBin=function(Data,N)
+	local Out=TCreate(N)
+	local P=1
+	for I=1,N do
+		local Custom=SByte(Data,P)~=0
+		P+=1
+		if Custom then
+			local D,F,E,Fw,Ew,Np=SUnpack("<fffff",Data,P)
+			P=Np
+			Out[I]={Custom=true,Density=D,Friction=F,Elasticity=E,FrictionWeight=Fw,ElasticityWeight=Ew}
+		else
+			Out[I]={Custom=false}
+		end
+	end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Parts=TCreate(N)
+	for I=1,N do
+		local V=Vals[I]
+		if V.Custom then
+			Parts[I]="\x01"..SPack("<fffff",V.Density,V.Friction,V.Elasticity,V.FrictionWeight,V.ElasticityWeight)
+		else
+			Parts[I]="\x00"
+		end
+	end
+	return TConcat(Parts)
+end,XmlTag="PhysicalProperties",ReadXml=function(_,Sub)
+	if Sub.CustomPhysics=="true" then
+		return {Custom=true,Density=ToNumber(Sub.Density or "0"),Friction=ToNumber(Sub.Friction or "0"),Elasticity=ToNumber(Sub.Elasticity or "0"),FrictionWeight=ToNumber(Sub.FrictionWeight or "0"),ElasticityWeight=ToNumber(Sub.ElasticityWeight or "0")}
+	end
+	return {Custom=false}
+end,WriteXml=function(V)
+	if V.Custom then
+		return SFmt("<CustomPhysics>true</CustomPhysics><Density>%g</Density>".."<Friction>%g</Friction><Elasticity>%g</Elasticity>".."<FrictionWeight>%g</FrictionWeight><ElasticityWeight>%g</ElasticityWeight>",V.Density,V.Friction,V.Elasticity,V.FrictionWeight,V.ElasticityWeight)
+	end
+	return "<CustomPhysics>false</CustomPhysics>"
+end}
+
+PropType[0x1A]={Name="Color3uint8",ReadBin=function(Data,N)
+	local Buf=BufFromString(Data)
+	local Out=TCreate(N)
+	for I=1,N do
+		local J=I-1
+		Out[I]={R=ReadU8(Buf,J),G=ReadU8(Buf,N+J),B=ReadU8(Buf,N*2+J)}
+	end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Buf=BufCreate(N*3)
+	for I=1,N do
+		local V=Vals[I]
+		local J=I-1
+		WriteU8(Buf,J,V.R%256)
+		WriteU8(Buf,N+J,V.G%256)
+		WriteU8(Buf,N*2+J,V.B%256)
+	end
+	return BufToString(Buf)
+end,XmlTag="Color3uint8",ReadXml=function(_,Sub) return {R=ToNumber(Sub.R or "0"),G=ToNumber(Sub.G or "0"),B=ToNumber(Sub.B or "0")} end,WriteXml=function(V) return SFmt("<R>%d</R><G>%d</G><B>%d</B>",V.R,V.G,V.B) end}
+
+PropType[0x1B]={Name="Int64",ReadBin=function(Data,N)
+	local Buf=BufFromString(Data)
+	local Out=TCreate(N)
+	for I=1,N do
+		local J=I-1
+		local Hi=ReadU8(Buf,J)*0x1000000+ReadU8(Buf,N+J)*0x10000+ReadU8(Buf,N*2+J)*0x100+ReadU8(Buf,N*3+J)
+		local Lo=ReadU8(Buf,N*4+J)*0x1000000+ReadU8(Buf,N*5+J)*0x10000+ReadU8(Buf,N*6+J)*0x100+ReadU8(Buf,N*7+J)
+		local Combined=Hi*0x100000000+Lo
+		if BAnd(Lo,1)==0 then Out[I]=MFloor(Combined/2) else Out[I]=-MFloor((Combined+1)/2) end
+	end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Buf=BufCreate(N*8)
+	for I=1,N do
+		local V=Vals[I]
+		local Raw=V>=0 and V*2 or -V*2-1
+		local Lo=Raw%0x100000000
+		local Hi=MFloor(Raw/0x100000000)
+		local J=I-1
+		WriteU8(Buf,J,Rsh(Hi,24)%256)
+		WriteU8(Buf,N+J,Rsh(Hi,16)%256)
+		WriteU8(Buf,N*2+J,Rsh(Hi,8)%256)
+		WriteU8(Buf,N*3+J,Hi%256)
+		WriteU8(Buf,N*4+J,Rsh(Lo,24)%256)
+		WriteU8(Buf,N*5+J,Rsh(Lo,16)%256)
+		WriteU8(Buf,N*6+J,Rsh(Lo,8)%256)
+		WriteU8(Buf,N*7+J,Lo%256)
+	end
+	return BufToString(Buf)
+end,XmlTag="int64",ReadXml=function(S) return ToNumber(S) or 0 end,WriteXml=function(V) return ToString(MFloor(V or 0)) end}
+
+PropType[0x1C]={Name="SharedString",ReadBin=DeinterleaveU32,WriteBin=InterleaveU32,XmlTag="SharedString",ReadXml=function(S) return S or "" end,WriteXml=function(V) return V or "" end}
+
+PropType[0x1E]={Name="OptionalCFrame",ReadBin=function(Data,N)
+	local Buf=BufFromString(Data)
+	local P=2
+	local Rots=TCreate(N)
+	for I=1,N do
+		local S=ReadU8(Buf,P-1) or 0
+		P+=1
+		if S==0 then
+			local R1,R2,R3,R4,R5,R6,R7,R8,R9,Np=SUnpack("<fffffffff",Data,P)
+			Rots[I]={R1,R2,R3,R4,R5,R6,R7,R8,R9}
+			P=Np
+		else
+			Rots[I]=CFSpecial[S] or CFIdentity
+		end
+	end
+	local Xs=ColsF32(Buf,P-1,N);P+=N*4
+	local Ys=ColsF32(Buf,P-1,N);P+=N*4
+	local Zs=ColsF32(Buf,P-1,N);P+=N*4
+	P+=1
+	local Out=TCreate(N)
+	for I=1,N do
+		Out[I]=(SByte(Data,P+I-1) or 0)~=0 and {R=Rots[I],X=Xs[I],Y=Ys[I],Z=Zs[I]} or nil
+	end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Bools=TCreate(N)
+	local CfBytes=TCreate(N)
+	local Xs,Ys,Zs=TCreate(N),TCreate(N),TCreate(N)
+	for I=1,N do
+		local V=Vals[I]
+		local Cf=V or {R=CFIdentity,X=0,Y=0,Z=0}
+		Bools[I]=Chr[V and 1 or 0]
+		local R=Cf.R or CFIdentity
+		local SpecId=FindCFSpecial(R)
+		CfBytes[I]=SpecId and Chr[SpecId] or PackRotation(R)
+		Xs[I]=Cf.X or 0;Ys[I]=Cf.Y or 0;Zs[I]=Cf.Z or 0
+	end
+	return "\x10"..TConcat(CfBytes)..InterleaveF32(Xs)..InterleaveF32(Ys)..InterleaveF32(Zs).."\x02"..TConcat(Bools)
+end,XmlTag="OptionalCoordinateFrame",ReadXml=function(_,Sub)
+	if not Sub or not Sub.CFrame then return nil end
+	local Cf=Sub.CFrame
+	local function Get(Key) return ToNumber(Type(Cf)=="table" and Cf[Key] or nil) or 0 end
+	return {R={Get("R00"),Get("R01"),Get("R02"),Get("R10"),Get("R11"),Get("R12"),Get("R20"),Get("R21"),Get("R22")},X=Get("X"),Y=Get("Y"),Z=Get("Z")}
+end,WriteXml=function(V)
+	if not V then return "" end
+	return "<CFrame>"..CFrameXml(V).."</CFrame>"
+end}
+
+PropType[0x1E4]={Name="ProtectedString",ReadBin=ReadStrings,WriteBin=WriteStrings,XmlTag="ProtectedString",ReadXml=function(S) return S or "" end,WriteXml=function(V) return ToString(V or "") end}
+
+PropType[0x1D]={Name="Bytecode",ReadBin=ReadStrings,WriteBin=WriteStrings,XmlTag="ProtectedString",ReadXml=PropType[0x1E4].ReadXml,WriteXml=PropType[0x1E4].WriteXml}
+
+PropType[0x1F]={Name="UniqueId",ReadBin=function(Data,N)
+	local Buf=BufFromString(Data)
+	local Blob=BufCreate(16)
+	local Out=TCreate(N)
+	for I=1,N do
+		local J=I-1
+		for K=0,15 do WriteU8(Blob,K,ReadU8(Buf,K*N+J)) end
+		Out[I]=BufReadString(Blob,0,16)
+	end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Null=SRep("\0",16)
+	local Buf=BufCreate(N*16)
+	for I=1,N do
+		local V=Vals[I] or Null
+		local J=I-1
+		for K=0,15 do WriteU8(Buf,K*N+J,SByte(V,K+1) or 0) end
+	end
+	return BufToString(Buf)
+end,XmlTag="UniqueId",ReadXml=function(S)
+	local Hex=(S or ""):gsub("%s","")
+	if #Hex==0 then return SRep("\0",16) end
+	local Out=TCreate(16)
+	for I=1,16 do Out[I]=SChar(ToNumber(Hex:sub(I*2-1,I*2),16) or 0) end
+	return TConcat(Out)
+end,WriteXml=function(V)
+	local Out=TCreate(16)
+	for I=1,16 do Out[I]=SFmt("%02x",SByte(V,I) or 0) end
+	return TConcat(Out)
+end}
+
+PropType[0x20]={Name="Font",ReadBin=function(Data,N)
+	local Out=TCreate(N)
+	local P=1
+	for I=1,N do
+		local FLen,Np=SUnpack("<I4",Data,P)
+		P=Np
+		local Family=SSub(Data,P,P+FLen-1)
+		P+=FLen
+		local Weight,Np2=SUnpack("<I2",Data,P)
+		P=Np2
+		local Style=SByte(Data,P)
+		P+=1
+		local CLen,Np3=SUnpack("<I4",Data,P)
+		P=Np3
+		local Cached=SSub(Data,P,P+CLen-1)
+		P+=CLen
+		Out[I]={Family=Family,Weight=Weight,Style=Style,CachedFaceId=Cached}
+	end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Parts=TCreate(N)
+	for I=1,N do
+		local V=Vals[I]
+		local Fam=V.Family or ""
+		local Cac=V.CachedFaceId or ""
+		Parts[I]=SPack("<I4",#Fam)..Fam..SPack("<I2",V.Weight or 400)..Chr[V.Style or 0]..SPack("<I4",#Cac)..Cac
+	end
+	return TConcat(Parts)
+end,XmlTag="Font",ReadXml=function(_,Sub)
+	local FamSub=Type(Sub.Family)=="table" and Sub.Family or {}
+	local Family=Type(FamSub.url)=="string" and FamSub.url or (Type(Sub.Family)=="string" and Sub.Family or "")
+	local WeightMap={Thin=100,ExtraLight=200,Light=300,Regular=400,Medium=500,SemiBold=600,Bold=700,ExtraBold=800,Heavy=900}
+	local StyleMap={Normal=0,Italic=2}
+	return {Family=Family,Weight=ToNumber(Sub.Weight) or WeightMap[Sub.Weight or ""] or 400,Style=StyleMap[Sub.Style or "Normal"] or 0,CachedFaceId=""}
+end,WriteXml=function(V)
+	local StyleNames={[0]="Normal",[2]="Italic"}
+	return "<Family><url>"..XmlEscape(V.Family or "").."</url></Family>".."<Weight>"..ToString(V.Weight or 400).."</Weight>".."<Style>"..(StyleNames[V.Style or 0] or "Normal").."</Style>"
+end}
+
+PropType[0x21]={Name="SecurityCapabilities",ReadBin=function(Data,N)
+	local Out=TCreate(N)
+	local P=1
+	for I=1,N do
+		local Lo,Hi,Np=SUnpack("<I4I4",Data,P)
+		P=Np
+		Out[I]=Lo+Hi*0x100000000
+	end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local Parts=TCreate(N)
+	for I=1,N do
+		local V=Vals[I] or 0
+		Parts[I]=SPack("<I4I4",V%0x100000000,MFloor(V/0x100000000)%0x100000000)
+	end
+	return TConcat(Parts)
+end,XmlTag="SecurityCapabilities",ReadXml=function(S) return ToNumber(S) or 0 end,WriteXml=function(V) return ToString(MFloor(V or 0)) end}
+
+PropType[0x1E3]={Name="NetAssetRef",ReadBin=DeinterleaveU32,WriteBin=InterleaveU32,XmlTag="NetAssetRef",ReadXml=function(S) return Base64Decode(S or "") end,WriteXml=function(V) return Base64Encode(V or "") end}
+
+PropType[0x1E2]={Name="BinaryString",ReadBin=ReadStrings,WriteBin=WriteStrings,XmlTag="BinaryString",ReadXml=function(S) return Base64Decode(S or "") end,WriteXml=function(V) return Base64Encode(V or "") end}
+
+PropType[0x22]={Name="Content",ReadBin=function(Data,N)
+	local Buf=BufFromString(Data)
+	local Out=TCreate(N)
+	local SrcTypes=ColsI32(Buf,0,N)
+	local P=N*4
+	local UriCount=ReadU32(Buf,P)
+	P+=4
+	local Uris=TCreate(UriCount)
+	for I=1,UriCount do
+		local ULen=ReadU32(Buf,P)
+		Uris[I]=BufReadString(Buf,P+4,ULen)
+		P+=4+ULen
+	end
+	local Ui=0
+	for I=1,N do
+		if SrcTypes[I]==1 then
+			Ui+=1
+			Out[I]=Uris[Ui] or ""
+		else
+			Out[I]=""
+		end
+	end
+	return Out
+end,WriteBin=function(Vals)
+	local N=#Vals
+	local SrcTypeInts=TCreate(N)
+	local UriParts={}
+	local Uc=0
+	for I=1,N do
+		local V=ToString(Vals[I] or "")
+		if V~="" then
+			SrcTypeInts[I]=1
+			Uc+=1
+			UriParts[Uc]=SPack("<I4",#V)..V
+		else
+			SrcTypeInts[I]=0
+		end
+	end
+	return InterleaveI32(SrcTypeInts)..SPack("<I4",Uc)..TConcat(UriParts)..SPack("<I4",0)..SPack("<I4",0)
+end,XmlTag="Content",ReadXml=function(Text,Sub)
+	if Type(Sub)=="table" then
+		if Type(Sub.uri)=="string" then return Sub.uri end
+		if Type(Sub.url)=="string" and Sub.url~="" then return Sub.url end
+		if Sub.null~=nil then return "" end
+	end
+	return Text or ""
+end,WriteXml=function(V)
+	V=ToString(V or "")
+	return V=="" and "<null></null>" or "<url>"..XmlEscape(V).."</url>"
+end}
+
+local UnknownType={Name="Unknown",ReadBin=function() return {} end,WriteBin=function() return "" end,XmlTag="BinaryString",ReadXml=function(S) return S end,WriteXml=function(V) return ToString(V or "") end}
+
+local function GetType(Id)
+	return PropType[Id] or UnknownType
+end
+
+local XmlTagToTypeId={}
+for Id,Info in Pairs(PropType) do
+	if Info.XmlTag then XmlTagToTypeId[Info.XmlTag]=Id end
+end
+XmlTagToTypeId["string"]=0x01
+XmlTagToTypeId["bool"]=0x02
+XmlTagToTypeId["int"]=0x03
+XmlTagToTypeId["float"]=0x04
+XmlTagToTypeId["double"]=0x05
+XmlTagToTypeId["BinaryString"]=0x1E2
+XmlTagToTypeId["ProtectedString"]=0x1E4
+XmlTagToTypeId["UniqueId"]=0x1F
+XmlTagToTypeId["Font"]=0x20
+XmlTagToTypeId["SecurityCapabilities"]=0x21
+XmlTagToTypeId["OptionalCoordinateFrame"]=0x1E
+XmlTagToTypeId["Content"]=0x22
+XmlTagToTypeId["NetAssetRef"]=0x1E3
+
+local RbxMagic="<roblox!\x89\xFF\x0D\x0A\x1A\x0A\x00\x00"
+
+local function MakeChunk(Name,Payload,UseZstd)
+	local N=#Payload
+	if not UseZstd and N<=12 then
+		return Name..SPack("<I4",0)..SPack("<I4",N)..SPack("<I4",0)..Payload
+	end
+	local Compressed=UseZstd and ZstdCompress(Payload) or Lz4Compress(Payload)
+	if #Compressed<N then
+		return Name..SPack("<I4",#Compressed)..SPack("<I4",N)..SPack("<I4",0)..Compressed
+	end
+	return Name..SPack("<I4",0)..SPack("<I4",N)..SPack("<I4",0)..Payload
+end
+
+local function ParseSigEntries(Payload)
+	local Pos=1
+	local Count
+	Count,Pos=SUnpack("<I4",Payload,Pos)
+	local Entries=TCreate(Count)
+	for I=1,Count do
+		local UnknownA,PublicKeyId,UnknownB,SigLen
+		UnknownA,Pos=SUnpack("<I4",Payload,Pos)
+		PublicKeyId,Pos=SUnpack("<I4",Payload,Pos)
+		UnknownB,Pos=SUnpack("<I4",Payload,Pos)
+		SigLen,Pos=SUnpack("<I4",Payload,Pos)
+		local Sig=SSub(Payload,Pos,Pos+SigLen-1)
+		Pos+=SigLen
+		Entries[I]={UnknownA=UnknownA,PublicKeyId=PublicKeyId,UnknownB=UnknownB,Signature=Sig}
+	end
+	return Entries
+end
+
+local function BuildSigEntries(Entries)
+	local Parts=TCreate(1+#Entries*5)
+	local Pc=1
+	Parts[Pc]=SPack("<I4",#Entries)
+	for I=1,#Entries do
+		local E=Entries[I]
+		Pc+=1;Parts[Pc]=SPack("<I4",E.UnknownA or 0)
+		Pc+=1;Parts[Pc]=SPack("<I4",E.PublicKeyId)
+		Pc+=1;Parts[Pc]=SPack("<I4",E.UnknownB or 0)
+		Pc+=1;Parts[Pc]=SPack("<I4",#E.Signature)
+		Pc+=1;Parts[Pc]=E.Signature
+	end
+	return TConcat(Parts)
+end
+
+local function ParseSstrChunk(Payload,SharedStrs)
+	local Sp=1
+	local _,Np=SUnpack("<I4",Payload,Sp)
+	Sp=Np
+	local Count,Np2=SUnpack("<I4",Payload,Sp)
+	Sp=Np2
+	for I=1,Count do
+		local Key=SSub(Payload,Sp,Sp+15)
+		Sp+=16
+		local S,Np3=SUnpack("<s4",Payload,Sp)
+		Sp=Np3
+		SharedStrs[I-1]={Blob=S,Key=Key}
+	end
+end
+
+local function ParseInstChunk(Payload,TypeMap,InstMap)
+	local Sp=1
+	local TypeIdx,Np1=SUnpack("<I4",Payload,Sp)
+	Sp=Np1
+	local CnLen,Np2=SUnpack("<I4",Payload,Sp)
+	Sp=Np2
+	local ClassName=SSub(Payload,Sp,Sp+CnLen-1)
+	Sp+=CnLen
+	local IsService=SByte(Payload,Sp)~=0
+	Sp+=1
+	local Count,Np3=SUnpack("<I4",Payload,Sp)
+	Sp=Np3
+	local Refs=ColsRef(BufFromString(Payload),Sp-1,Count)
+	Sp+=Count*4
+	if IsService then Sp+=Count end
+	TypeMap[TypeIdx]={ClassName=ClassName,Count=Count,Referents=Refs}
+	for I=1,Count do
+		local Ref=Refs[I]
+		InstMap[Ref]={Referent=Ref,ClassName=ClassName,IsService=IsService,Properties={},Children={},Parent=nil}
+	end
+end
+
+local function ParsePropChunk(Payload,TypeMap,InstMap,State)
+	local Sp=1
+	local TypeIdx,Np1=SUnpack("<I4",Payload,Sp)
+	Sp=Np1
+	local PnLen,Np2=SUnpack("<I4",Payload,Sp)
+	Sp=Np2
+	local PropName=SSub(Payload,Sp,Sp+PnLen-1)
+	Sp+=PnLen
+	local TypeId=SByte(Payload,Sp)
+	Sp+=1
+	if TypeId==0x1D then State.SawInternal=true end
+	local Ti=TypeMap[TypeIdx]
+	if TypeId==0x01 and BinaryStringProps[PropName] then TypeId=0x1E2 end
+	if TypeId==0x1C and NetAssetProps[PropName] then TypeId=0x1E3 end
+	if not Ti then return end
+	local TypeInfo=GetType(TypeId)
+	local Ok,Values=PCall(TypeInfo.ReadBin,SSub(Payload,Sp),Ti.Count)
+	if not Ok then return end
+	local Refs=Ti.Referents
+	for I=1,#Refs do
+		local Inst=InstMap[Refs[I]]
+		if Inst and Values[I]~=nil then
+			Inst.Properties[PropName]={TypeId=TypeId,Value=Values[I]}
+		end
+	end
+end
+
+local function ParsePrntChunk(Payload,InstMap,Roots,Counter)
+	local Sp=2
+	local Count,Np=SUnpack("<I4",Payload,Sp)
+	Sp=Np
+	local Buf=BufFromString(Payload)
+	local ChildRefs=ColsRef(Buf,Sp-1,Count)
+	local ParentRefs=ColsRef(Buf,Sp-1+Count*4,Count)
+	for I=1,Count do
+		local Child=InstMap[ChildRefs[I]]
+		local Parent=InstMap[ParentRefs[I]]
+		if Child then
+			Child.Parent=Parent
+			if Parent then
+				local Cc=#Parent.Children+1
+				Parent.Children[Cc]=Child
+			else
+				Counter.Roots+=1
+				Roots[Counter.Roots]=Child
+			end
+		end
+	end
+end
+
+local function ParseBinary(Data,InternalRbxm)
+	Assert(SSub(Data,1,16)==RbxMagic,"Not a valid .rbxm binary file")
+	local DataLen=#Data
+	local Pos=17
+	local _,Np2=SUnpack("<I4",Data,Pos);Pos=Np2
+	local _,Np3=SUnpack("<I4",Data,Pos);Pos=Np3
+	Pos+=8
+	local TypeMap={}
+	local InstMap={}
+	local SharedStrs={}
+	local Roots={}
+	local Counter={Roots=0}
+	local SigChunks={}
+	local Scc=0
+	local State={SawInternal=false}
+	while Pos<=DataLen do
+		if Pos+15>DataLen then break end
+		local ChunkName=SSub(Data,Pos,Pos+3);Pos+=4
+		local CLen=SUnpack("<I4",Data,Pos);Pos+=4
+		local ULen=SUnpack("<I4",Data,Pos);Pos+=4
+		Pos+=4
+		if Type(CLen)~="number" or Type(ULen)~="number" or CLen<0 or ULen<0 or CLen>DataLen or ULen>DataLen*8 then break end
+		if SSub(ChunkName,1,3)=="END" then break end
+		local Payload
+		if CLen==0 then
+			if Pos+ULen-1<=DataLen then Payload=SSub(Data,Pos,Pos+ULen-1) end
+			Pos=MMin(Pos+ULen,DataLen+1)
+		else
+			if Pos+CLen-1<=DataLen then
+				if SSub(Data,Pos,Pos+3)==ZstdMagic then
+					local Ok,Result=PCall(ZstdDecompress,SSub(Data,Pos,Pos+CLen-1))
+					if Ok then Payload=Result end
+				else
+					local Ok,Result=PCall(Lz4Decompress,SSub(Data,Pos,Pos+CLen-1),ULen)
+					if Ok then Payload=Result end
+				end
+			end
+			Pos=MMin(Pos+CLen,DataLen+1)
+		end
+		if Payload==nil then continue end
+		if ChunkName=="SSTR" then
+			PCall(ParseSstrChunk,Payload,SharedStrs)
+		elseif ChunkName=="INST" then
+			PCall(ParseInstChunk,Payload,TypeMap,InstMap)
+		elseif ChunkName=="PROP" then
+			PCall(ParsePropChunk,Payload,TypeMap,InstMap,State)
+		elseif ChunkName=="SIGU" or ChunkName=="SIGN" or ChunkName=="HASH" then
+			State.SawInternal=true
+			local CName=ChunkName:gsub("%z","")
+			local Entries,Verified=nil,nil
+			if CName=="SIGN" or CName=="SIGU" then
+				local Ok,Result=PCall(ParseSigEntries,Payload)
+				if Ok then
+					Entries=Result
+					local Ok2,Rebuilt=PCall(BuildSigEntries,Entries)
+					Verified=Ok2 and Rebuilt==Payload
+				end
+			end
+			Scc+=1
+			SigChunks[Scc]={Name=CName,Payload=Payload,Entries=Entries,EntriesVerified=Verified}
+		elseif ChunkName=="PRNT" then
+			PCall(ParsePrntChunk,Payload,InstMap,Roots,Counter)
+		end
+	end
+	local Rc=Counter.Roots
+	if Rc==0 and Next(InstMap) then
+		for _,Inst in Pairs(InstMap) do
+			if Inst.Parent==nil then Rc+=1;Roots[Rc]=Inst end
+		end
+	end
+	if Rc==0 and Next(InstMap) then
+		local IsChild={}
+		for _,Inst in Pairs(InstMap) do
+			local Ch=Inst.Children
+			for I=1,#Ch do IsChild[Ch[I].Referent]=true end
+		end
+		for _,Inst in Pairs(InstMap) do
+			if not IsChild[Inst.Referent] then Rc+=1;Roots[Rc]=Inst end
+		end
+	end
+	if Rc==0 and Next(InstMap) then
+		for _,Inst in Pairs(InstMap) do
+			Inst.Children={}
+			Rc+=1;Roots[Rc]=Inst
+		end
+	end
+	if Scc>0 then
+		for _,Inst in Pairs(InstMap) do
+			local Ch=Inst.Children
+			if #Ch>1 then
+				TSort(Ch,function(A,B) return A.Referent<B.Referent end)
+			end
+		end
+	end
+	local SharedBlobs={}
+	local SharedKeys={}
+	for Idx,Entry in Pairs(SharedStrs) do
+		SharedBlobs[Idx]=Entry.Blob
+		SharedKeys[Idx]=Entry.Key
+	end
+	if State.SawInternal and not InternalRbxm then
+		Error("BinaryToXML: this .rbxm contains internal-only Roblox data (a Bytecode property and/or SIGN/SIGU/HASH chunks) that never appears in a normal Studio/public-API .rbxm. Pass InternalRbxm=true to BinaryToXML(...) to convert it.",0)
+	end
+	return Roots,SharedBlobs,SharedKeys,SigChunks
+end
+
+local EmptyAttrs=TFreeze({})
+
+local function Tokenize(Xml)
+	local Tc=0
+	local Tokens={}
+	local Pos=1
+	local N=#Xml
+	while Pos<=N do
+		local C=SByte(Xml,Pos)
+		if C~=60 then
+			local E=SFind(Xml,"<",Pos,true)
+			local Text=SSub(Xml,Pos,E and E-1 or N)
+			Pos=E or N+1
+			if SFind(Text,"%S") then
+				if SFind(Text,"&",1,true) then Text=XmlUnescape(Text) end
+				Tc+=1;Tokens[Tc]={Type="text",Text=Text}
+			end
+		else
+			local C2=SByte(Xml,Pos+1)
+			if C2==33 then
+				local C3=SByte(Xml,Pos+2)
+				if C3==45 and SByte(Xml,Pos+3)==45 then
+					local E=SFind(Xml,"-->",Pos+4,true)
+					local CText=SSub(Xml,Pos+4,E and E-1 or N)
+					if SFind(CText,"RBXSIG:",1,true) then Tc+=1;Tokens[Tc]={Type="rbxsig",Text=CText} end
+					Pos=E and E+3 or N+1
+				elseif C3==91 and SSub(Xml,Pos,Pos+8)=="<![CDATA[" then
+					local E=SFind(Xml,"]]>",Pos+9,true)
+					if E then
+						Tc+=1;Tokens[Tc]={Type="cdata",Text=SSub(Xml,Pos+9,E-1)}
+						Pos=E+3
 					else
-						local ok,r=pcall(lz4Decompress,raw,uLen)
-						if ok then payload=r end
+						Pos=N+1
 					end
-				else payload=ssub(input,dataPos,dataPos+uLen-1)end
-				if payload then
-					local sp=1
-					local typeIdx;typeIdx,sp=sunpack("<I4",payload,sp)
-					local cnLen;cnLen,sp=sunpack("<I4",payload,sp)
-					local className=ssub(payload,sp,sp+cnLen-1);sp+=cnLen
-					-- sp now points at the isService byte; sp+1 starts the referent array
-					if SERVICE_CLASSES[className]or className=="Terrain"then
-						local rest=ssub(payload,sp+1)-- skip old isService byte
-						local newPayload=spack("<I4",typeIdx)..spack("<I4",#"Folder").."Folder".."\x00"..rest
-						pc+=1;parts[pc]=makeChunk("INST",newPayload,chunkIsZstd)
-						patched=true
+				else
+					local E=SFind(Xml,">",Pos+2,true)
+					Pos=E and E+1 or N+1
+				end
+			elseif C2==63 then
+				local E=SFind(Xml,"?>",Pos+2,true)
+				Pos=E and E+2 or N+1
+			elseif C2==47 then
+				local E=SFind(Xml,">",Pos+2,true)
+				if not E then break end
+				local Name=SSub(Xml,Pos+2,E-1):match("^%s*([%w:_%.-]*)%s*")
+				Tc+=1;Tokens[Tc]={Type="close",Name=Name}
+				Pos=E+1
+			else
+				local E=SFind(Xml,">",Pos+1,true)
+				if not E then break end
+				local Tag=SSub(Xml,Pos+1,E-1)
+				Pos=E+1
+				local SelfClose=SByte(Tag,#Tag)==47
+				if SelfClose then Tag=SSub(Tag,1,-2) end
+				local TName=Tag:match("^%s*([%w:_%.-]+)")
+				if TName then
+					local Attrs=EmptyAttrs
+					if SFind(Tag,"=",1,true) then
+						Attrs={}
+						for K,V in Tag:gmatch('%s+([%w:_%-]+)%s*=%s*"([^"]*)"') do
+							Attrs[K]=SFind(V,"&",1,true) and XmlUnescape(V) or V
+						end
+						for K,V in Tag:gmatch("%s+([%w:_%-]+)%s*=%s*'([^']*)'") do
+							Attrs[K]=SFind(V,"&",1,true) and XmlUnescape(V) or V
+						end
+					end
+					Tc+=1;Tokens[Tc]={Type=SelfClose and "selfclose" or "open",Name=TName,Attrs=Attrs}
+				end
+			end
+		end
+	end
+	return Tokens
+end
+
+local function ParseElement(Tokens,Ti,CloseName)
+	local TextParts={}
+	local Tpc=0
+	local Sub={}
+	local HasCdata=false
+	local Nt=#Tokens
+	while Ti<=Nt do
+		local Tok=Tokens[Ti]
+		if Tok.Type=="close" and Tok.Name==CloseName then
+			local Text=Tpc==1 and TextParts[1] or TConcat(TextParts)
+			return HasCdata and Text or Text:match("^%s*(.-)%s*$"),Sub,Ti+1
+		elseif Tok.Type=="text" then
+			Tpc+=1;TextParts[Tpc]=Tok.Text;Ti+=1
+		elseif Tok.Type=="cdata" then
+			HasCdata=true;Tpc+=1;TextParts[Tpc]=Tok.Text;Ti+=1
+		elseif Tok.Type=="open" then
+			local ChildName=Tok.Name
+			Ti+=1
+			local ChildText,ChildSub,NewTi=ParseElement(Tokens,Ti,ChildName)
+			Ti=NewTi
+			Sub[ChildName]=Next(ChildSub) and ChildSub or ChildText
+		elseif Tok.Type=="selfclose" then
+			Sub[Tok.Name]="";Ti+=1
+		else
+			Ti+=1
+		end
+	end
+	local Text=Tpc==1 and TextParts[1] or TConcat(TextParts)
+	return HasCdata and Text or Text:match("^%s*(.-)%s*$"),Sub,Ti
+end
+
+local function ParseProperties(Tokens,Ti)
+	local Props={}
+	local Nt=#Tokens
+	while Ti<=Nt do
+		local Tok=Tokens[Ti]
+		if Tok.Type=="close" and Tok.Name=="Properties" then
+			return Props,Ti+1
+		elseif Tok.Type=="open" or Tok.Type=="selfclose" then
+			local PropTag=Tok.Name
+			local PropName=Tok.Attrs and Tok.Attrs.name
+			if Tok.Type=="selfclose" then
+				if PropName then Props[PropName]={XmlTag=PropTag,Text="",Sub={},Attrs=Tok.Attrs} end
+				Ti+=1
+			else
+				Ti+=1
+				local Text,Sub,NewTi=ParseElement(Tokens,Ti,PropTag)
+				Ti=NewTi
+				if PropName then Props[PropName]={XmlTag=PropTag,Text=Text,Sub=Sub,Attrs=Tok.Attrs} end
+			end
+		else
+			Ti+=1
+		end
+	end
+	return Props,Ti
+end
+
+local ParseXmlItems
+ParseXmlItems=function(Tokens,Ti,RefCounter,StopTag)
+	StopTag=StopTag or "roblox"
+	local Nc=0
+	local Nodes={}
+	local Nt=#Tokens
+	while Ti<=Nt do
+		local Tok=Tokens[Ti]
+		if Tok.Type=="close" then
+			if Tok.Name==StopTag then return Nodes,Ti else Ti+=1 end
+		elseif Tok.Type=="open" and Tok.Name=="Item" then
+			local ClassName=Tok.Attrs and Tok.Attrs.class or "Unknown"
+			local XmlRef=Tok.Attrs and Tok.Attrs.referent or nil
+			RefCounter[1]+=1
+			local Node={Referent=RefCounter[1],ClassName=ClassName,XmlRef=XmlRef,Properties={},Children={},Parent=nil}
+			Ti+=1
+			local Nch=0
+			while Ti<=Nt do
+				local Inner=Tokens[Ti]
+				if Inner.Type=="close" and Inner.Name=="Item" then
+					Ti+=1
+					break
+				elseif Inner.Type=="open" and Inner.Name=="Properties" then
+					Ti+=1
+					local Props,NewTi=ParseProperties(Tokens,Ti)
+					Ti=NewTi
+					Node.Properties=Props
+				elseif Inner.Type=="open" and Inner.Name=="Item" then
+					local Children,NewTi=ParseXmlItems(Tokens,Ti,RefCounter,"Item")
+					Ti=NewTi
+					for I=1,#Children do
+						local Child=Children[I]
+						Nch+=1
+						Child.Parent=Node
+						Node.Children[Nch]=Child
+					end
+				else
+					Ti+=1
+				end
+			end
+			Nc+=1;Nodes[Nc]=Node
+		else
+			Ti+=1
+		end
+	end
+	return Nodes,Ti
+end
+
+local function ParseXml(Xml)
+	local Tokens=Tokenize(Xml)
+	local Ti=1
+	local Nt=#Tokens
+	while Ti<=Nt and not (Tokens[Ti].Type=="open" and Tokens[Ti].Name=="roblox") do
+		Ti+=1
+	end
+	if Ti>Nt then Error("RBXConverter: no <roblox> root element found") end
+	Ti+=1
+	local RefCounter={0}
+	local XmlSharedStrings={}
+	local XmlSigChunks={}
+	local TmpTi=Ti
+	while TmpTi<=Nt do
+		local Tok=Tokens[TmpTi]
+		if Tok.Type=="rbxsig" then
+			local Name,B64=Tok.Text:match("RBXSIG:(%w+):(%S+)")
+			if Name and B64 then XmlSigChunks[#XmlSigChunks+1]={Name=Name,Payload=Base64Decode(B64)} end
+			TmpTi+=1
+		elseif Tok.Type=="open" and Tok.Name=="SharedStrings" then
+			TmpTi+=1
+			while TmpTi<=Nt do
+				local T=Tokens[TmpTi]
+				if T.Type=="close" and T.Name=="SharedStrings" then TmpTi+=1;break end
+				if T.Type=="open" and T.Name=="SharedString" then
+					local Key=T.Attrs and T.Attrs.md5 or ""
+					TmpTi+=1
+					local Content=""
+					while TmpTi<=Nt do
+						local T2=Tokens[TmpTi]
+						if T2.Type=="close" and T2.Name=="SharedString" then TmpTi+=1;break end
+						if T2.Type=="text" then Content..=T2.Text end
+						TmpTi+=1
+					end
+					XmlSharedStrings[Key]=Base64Decode((Content:gsub("%s","")))
+				else
+					TmpTi+=1
+				end
+			end
+			break
+		elseif Tok.Type=="open" and Tok.Name=="Item" then
+			break
+		else
+			TmpTi+=1
+		end
+	end
+	local Roots=ParseXmlItems(Tokens,Ti,RefCounter,"roblox")
+	return Roots,XmlSharedStrings,XmlSigChunks
+end
+
+local PropDefaults={
+	[0x01]="",[0x02]=false,
+	[0x03]=0,[0x04]=0,[0x05]=0,[0x0B]=0,[0x12]=0,[0x13]=-1,[0x1B]=0,[0x21]=0,[0x22]="",
+	[0x06]={Scale=0,Offset=0},
+	[0x07]={XScale=0,YScale=0,XOffset=0,YOffset=0},
+	[0x08]={Ox=0,Oy=0,Oz=0,Dx=0,Dy=0,Dz=0},
+	[0x0C]={R=0,G=0,B=0},[0x1A]={R=0,G=0,B=0},
+	[0x0D]={X=0,Y=0},
+	[0x0E]={X=0,Y=0,Z=0},[0x14]={X=0,Y=0,Z=0},
+	[0x10]={R=CFIdentity,X=0,Y=0,Z=0},
+	[0x15]={},[0x16]={},
+	[0x17]={Min=0,Max=1},
+	[0x18]={MinX=0,MinY=0,MaxX=0,MaxY=0},
+	[0x19]={Custom=false},
+	[0x1C]=0,[0x1D]="",[0x1E]=false,[0x1E2]="",[0x1E4]="",
+	[0x1F]=SRep("\0",16),
+	[0x20]={Family="",Weight=400,Style=0,CachedFaceId=""},
+}
+
+local function SerializeBinary(Roots,XmlSharedStrings,UseZstd,SigChunks,InternalRbxm)
+	if SigChunks and #SigChunks>0 and not InternalRbxm then
+		Error("XMLToBinary: this XML embeds internal Roblox chunks (RBXSIG comments for SIGN/SIGU/HASH) that only exist in the internal RBXM/RBXL format. Pass InternalRbxm=true to XMLToBinary(...) to include them, or remove the RBXSIG comments to produce an ordinary public .rbxm.",0)
+	end
+	local AllInsts={}
+	local Ac=0
+	local Stack={}
+	local Sp=0
+	for I=#Roots,1,-1 do Sp+=1;Stack[Sp]=Roots[I] end
+	while Sp>0 do
+		local Node=Stack[Sp]
+		Stack[Sp]=nil
+		Sp-=1
+		Ac+=1;AllInsts[Ac]=Node
+		local Ch=Node.Children
+		for I=#Ch,1,-1 do Sp+=1;Stack[Sp]=Ch[I] end
+	end
+	local Na=Ac
+	local RefMap={}
+	for I=1,Na do RefMap[AllInsts[I]]=I-1 end
+	local XmlRefNodeMap={}
+	for I=1,Na do
+		local Inst=AllInsts[I]
+		if Inst.XmlRef then XmlRefNodeMap[Inst.XmlRef]=Inst end
+	end
+	local SstrBlobs={}
+	local SstrKeyToIdx={}
+	local Sc=0
+	if XmlSharedStrings and Next(XmlSharedStrings) then
+		Sc+=1;SstrBlobs[Sc]="";SstrKeyToIdx[""]=0
+		for Key,Blob in Pairs(XmlSharedStrings) do
+			Sc+=1;SstrBlobs[Sc]=Blob;SstrKeyToIdx[Key]=Sc-1
+		end
+	end
+	local TypeOrder={}
+	local TypeIndexMap={}
+	local Toc=0
+	for I=1,Na do
+		local Cn=AllInsts[I].ClassName
+		if not TypeIndexMap[Cn] then
+			Toc+=1
+			TypeIndexMap[Cn]=Toc
+			TypeOrder[Toc]=Cn
+		end
+	end
+	local ClassGroups={}
+	for I=1,Na do
+		local Cn=AllInsts[I].ClassName
+		local G=ClassGroups[Cn]
+		if not G then G={};ClassGroups[Cn]=G end
+		G[#G+1]=AllInsts[I]
+	end
+	local Ic=0
+	local InstChunks=TCreate(Toc)
+	for Ti=1,Toc do
+		local ClassName=TypeOrder[Ti]
+		local Group=ClassGroups[ClassName]
+		local Ng=#Group
+		local Refs=TCreate(Ng)
+		for I=1,Ng do Refs[I]=RefMap[Group[I]] end
+		local IsService=ServiceClasses[ClassName] or false
+		local Payload=SPack("<I4",Ti-1)..SPack("<I4",#ClassName)..ClassName..(IsService and "\x01" or "\x00")..SPack("<I4",Ng)..InterleaveRef(Refs)
+		if IsService then
+			Payload=Payload..SRep("\x01",Ng)
+		end
+		Ic+=1;InstChunks[Ic]=MakeChunk("INST",Payload,UseZstd)
+	end
+	local PropNames={}
+	for I=1,Na do
+		local Inst=AllInsts[I]
+		local Cn=Inst.ClassName
+		local Pm=PropNames[Cn]
+		if not Pm then Pm={};PropNames[Cn]=Pm end
+		for PName in Pairs(Inst.Properties) do Pm[PName]=true end
+	end
+	local ProtectedStringProps={}
+	local Pcc=0
+	local PropChunks={}
+	for Ti=1,Toc do
+		local ClassName=TypeOrder[Ti]
+		local Group=ClassGroups[ClassName]
+		local Ng=#Group
+		local PNames={}
+		local Pnc=0
+		for PName in Pairs(PropNames[ClassName] or {}) do Pnc+=1;PNames[Pnc]=PName end
+		TSort(PNames)
+		for Pi=1,Pnc do
+			local PName=PNames[Pi]
+			local TypeId=nil
+			local Vals=TCreate(Ng)
+			for I=1,Ng do
+				local Prop=Group[I].Properties[PName]
+				if Prop and Type(Prop)=="table" then
+					if Prop.TypeId then
+						if not TypeId then TypeId=Prop.TypeId end
+						Vals[I]=Prop.Value
+					elseif Prop.XmlTag then
+						local RawTid=XmlTagToTypeId[Prop.XmlTag] or 0x01
+						local Tid=RawTid
+						if RawTid==0x1E4 and Prop.Attrs and Prop.Attrs["roblox:type"]=="Bytecode" then
+							if not InternalRbxm then
+								Error("XMLToBinary: property '"..PName.."' is marked roblox:type=\"Bytecode\" (internal Roblox bytecode). Pass InternalRbxm=true to XMLToBinary(...) to write it back as 0x1D Bytecode, otherwise it will silently downgrade to a plain 0x01 ProtectedString/Source.",0)
+							end
+							Tid=0x1D
+						end
+						if not TypeId then TypeId=Tid end
+						local Info=GetType(Tid)
+						local V=Prop.Cached~=nil and Prop.Cached or Info.ReadXml(Prop.Text or "",Prop.Sub or {})
+						Prop.Cached=V
+						if V~=nil then
+							if Tid==0x1C then
+								local Key=Prop.Text or ""
+								local Idx=SstrKeyToIdx[Key]
+								if Idx==nil then
+									Sc+=1;SstrBlobs[Sc]="";SstrKeyToIdx[Key]=Sc-1;Idx=Sc-1
+								end
+								Vals[I]=Idx
+							elseif Tid==0x1E3 then
+								local Key=Prop.Text or ""
+								local Idx=SstrKeyToIdx[Key]
+								if Idx==nil then
+									local Blob=Base64Decode(Key)
+									Sc+=1;SstrBlobs[Sc]=Blob;SstrKeyToIdx[Key]=Sc-1;Idx=Sc-1
+								end
+								Vals[I]=Idx
+							elseif Tid==0x13 then
+								local Pt=Prop.Text or ""
+								if Pt~="" and Pt~="null" then
+									local RefNode=XmlRefNodeMap[Pt]
+									Vals[I]=RefNode and RefMap[RefNode] or -1
+								else
+									Vals[I]=-1
+								end
+							else
+								Vals[I]=V
+							end
+						end
 					end
 				end
 			end
-			if not patched then pc+=1;parts[pc]=ssub(input,pos,nextPos-1)end
-			pos=nextPos
-		end
-		return tconc(parts)
-	else
-		-- XML path: single O(n) gsub replaces <Item class="ServiceName" with Folder.
-		-- <Item class="SvcName"> cannot appear in CDATA/comment content in valid Roblox
-		-- XML, so no special block-skipping is needed.
-		return (input:gsub('<Item class="([^"]*)"',function(className)
-			if SERVICE_CLASSES[className]or className=="Terrain" then
-				return '<Item class="Folder"'
+			if not TypeId then continue end
+			local TypeInfo=GetType(TypeId)
+			for I=1,Ng do
+				if Vals[I]==nil then
+					local Default=PropDefaults[TypeId]
+					if Default~=nil then Vals[I]=Default else Vals[I]=0 end
+				end
 			end
-		end))
+			local BinData
+			local BinTypeId
+			if TypeId==0x22 then
+				BinTypeId=0x01
+				BinData=PropType[0x01].WriteBin(Vals)
+			elseif TypeId==0x1E2 then
+				BinTypeId=0x01
+				BinData=TypeInfo.WriteBin(Vals)
+			elseif TypeId==0x1E3 then
+				BinTypeId=0x1C
+				BinData=TypeInfo.WriteBin(Vals)
+			elseif TypeId==0x1E4 and not ProtectedStringProps[PName] then
+				BinTypeId=0x01
+				BinData=TypeInfo.WriteBin(Vals)
+			else
+				BinTypeId=TypeId
+				BinData=TypeInfo.WriteBin(Vals)
+			end
+			if BinData and #BinData>0 then
+				local Payload=SPack("<I4I4",Ti-1,#PName)..PName..Chr[BinTypeId]..BinData
+				Pcc+=1;PropChunks[Pcc]=MakeChunk("PROP",Payload,UseZstd)
+			end
+		end
 	end
+	local SstrChunk
+	if Sc>0 then
+		local Sp2=0
+		local SParts=TCreate(Sc*2+2)
+		Sp2+=1;SParts[Sp2]=SPack("<I4",0)
+		Sp2+=1;SParts[Sp2]=SPack("<I4",Sc)
+		for I=1,Sc do
+			local Blob=SstrBlobs[I]
+			Sp2+=1;SParts[Sp2]=NewBlobKey(Blob)
+			Sp2+=1;SParts[Sp2]=SPack("<I4",#Blob)..Blob
+		end
+		SstrChunk=MakeChunk("SSTR",TConcat(SParts),UseZstd)
+	end
+	local ChildRefs=TCreate(Na)
+	local ParentRefs=TCreate(Na)
+	for I=1,Na do
+		local Inst=AllInsts[I]
+		ChildRefs[I]=RefMap[Inst]
+		ParentRefs[I]=Inst.Parent and RefMap[Inst.Parent] or -1
+	end
+	local PrntPayload="\x00"..SPack("<I4",Na)..InterleaveRef(ChildRefs)..InterleaveRef(ParentRefs)
+	local PrntChunk=MakeChunk("PRNT",PrntPayload,UseZstd)
+	local EndPayload="</roblox>"
+	local EndChunk="END\0"..SPack("<I4",0)..SPack("<I4",#EndPayload)..SPack("<I4",0)..EndPayload
+	local Header=RbxMagic..SPack("<I4",Toc)..SPack("<I4",Na)..SPack("<I4",0)..SPack("<I4",0)
+	local Fp=0
+	local Final=TCreate(4+Ic+Pcc)
+	Fp+=1;Final[Fp]=Header
+	if SstrChunk then Fp+=1;Final[Fp]=SstrChunk end
+	for I=1,Ic do Fp+=1;Final[Fp]=InstChunks[I] end
+	if SigChunks then
+		for _,Chunk in IPairs(SigChunks) do
+			if Chunk.Name=="HASH" then Fp+=1;Final[Fp]=MakeChunk(Chunk.Name,Chunk.Payload,UseZstd) end
+		end
+	end
+	for I=1,Pcc do Fp+=1;Final[Fp]=PropChunks[I] end
+	Fp+=1;Final[Fp]=PrntChunk
+	if SigChunks then
+		for _,Chunk in IPairs(SigChunks) do
+			if Chunk.Name~="HASH" then Fp+=1;Final[Fp]=Chunk.Name..SPack("<I4",0)..SPack("<I4",#Chunk.Payload)..SPack("<I4",0)..Chunk.Payload end
+		end
+	end
+	Fp+=1;Final[Fp]=EndChunk
+	return TConcat(Final)
 end
--- FixInternalXml: converts the internal 0x1D Bytecode type marker to plain
--- ProtectedString (binary type 0x01) so that script properties in "internal"
--- Roblox RBXM/RBXL files round-trip correctly through Studio and the public API.
--- Binary layout for 0x1D and 0x01 is identical (length-prefixed strings), so
--- only the single type byte inside each PROP chunk needs to be rewritten.
--- For XML: strips the roblox:type="Bytecode" attribute from ProtectedString tags.
-function Converter.FixInternalXml(input)
-	assert(type(input)=="string" and #input>0,"FixInternalBinary: expected a non-empty string")
-	local isBinary=ssub(input,1,16)==RBX_MAGIC
-	if isBinary then
-		local parts={};local pc=0
-		local headerSize=32
-		pc+=1;parts[pc]=ssub(input,1,headerSize)
-		local pos=headerSize+1
-		local n=#input
-		while pos<=n do
-			if pos+15>n then pc+=1;parts[pc]=ssub(input,pos);break end
-			local chunkName=ssub(input,pos,pos+3)
-			local cLen=sunpack("<I4",input,pos+4)
-			local uLen=sunpack("<I4",input,pos+8)
-			local dataPos=pos+16
-			local dataSize=cLen>0 and cLen or uLen
-			local nextPos=dataPos+dataSize
-			if ssub(chunkName,1,3)=="END" then pc+=1;parts[pc]=ssub(input,pos);break end
-			local patched=false
-			if chunkName=="PROP" then
-				local payload
-				local chunkIsZstd=false
-				if cLen>0 then
-					local raw=ssub(input,dataPos,dataPos+cLen-1)
-					if ssub(raw,1,4)==ZSTD_MAGIC then
-						chunkIsZstd=true
-						local ok,r=pcall(zstdDecompress,raw)
-						if ok then payload=r end
+
+local function SerializeXml(Roots,SharedStrs,SharedKeys,SigChunks)
+	local Lc=0
+	local Lines={}
+	Lc+=1;Lines[Lc]='<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime"'..' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"'..' xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd"'..' xmlns:roblox="http://www.roblox.com/roblox"'..' version="4">'
+	if SigChunks then
+		for _,Chunk in IPairs(SigChunks) do
+			if Chunk.Entries then
+				local Ids=TCreate(#Chunk.Entries)
+				for I,E in IPairs(Chunk.Entries) do Ids[I]=ToString(E.PublicKeyId) end
+				Lc+=1;Lines[Lc]="<!-- "..Chunk.Name.." publicKeyIds: "..TConcat(Ids,", ")..(Chunk.EntriesVerified and "" or "  [WARNING: entry layout did not round-trip -- raw bytes preserved, do not trust these IDs]").." -->"
+			end
+			Lc+=1;Lines[Lc]="<!-- RBXSIG:"..Chunk.Name..":"..Base64Encode(Chunk.Payload).." -->"
+		end
+	end
+	local BlobKeyCache={}
+	if SharedKeys and SharedStrs then
+		local UsedKeys={}
+		for Idx,Key in Pairs(SharedKeys) do
+			local Blob=SharedStrs[Idx]
+			if Blob and not BlobKeyCache[Blob] and not UsedKeys[Key] then
+				BlobKeyCache[Blob]=Key
+				UsedKeys[Key]=true
+			end
+		end
+	end
+	local function GetBlobKey(Blob)
+		if not BlobKeyCache[Blob] then BlobKeyCache[Blob]=NewBlobKey(Blob) end
+		return BlobKeyCache[Blob]
+	end
+	local SharedBlobByMd5={}
+	local function CollectSharedBlobs(Node)
+		for PName,Prop in Pairs(Node.Properties) do
+			if Type(Prop)=="table" and Prop.TypeId==0x1C and not ContentProps[PName] then
+				local Idx=Prop.Value
+				if Type(Idx)=="number" and SharedStrs and SharedStrs[Idx] then
+					local Blob=SharedStrs[Idx]
+					SharedBlobByMd5[GetBlobKey(Blob)]=Blob
+				end
+			end
+		end
+		local Ch=Node.Children
+		for I=1,#Ch do CollectSharedBlobs(Ch[I]) end
+	end
+	if SharedStrs then
+		for I=1,#Roots do CollectSharedBlobs(Roots[I]) end
+	end
+	if Next(SharedBlobByMd5) then
+		local SortedKeys={}
+		for Key in Pairs(SharedBlobByMd5) do SortedKeys[#SortedKeys+1]=Key end
+		TSort(SortedKeys)
+		Lc+=1;Lines[Lc]="\t<SharedStrings>"
+		for _,Key in IPairs(SortedKeys) do
+			local Blob=SharedBlobByMd5[Key]
+			local KeyB64=Base64Encode(Key)
+			local BlobB64=Base64Encode(Blob)
+			local Nb=#BlobB64
+			local Wc=0
+			local Wrapped=TCreate(MCeil(Nb/76))
+			for I=1,Nb,76 do Wc+=1;Wrapped[Wc]="\t\t\t"..SSub(BlobB64,I,I+75) end
+			Lc+=1;Lines[Lc]='\t\t<SharedString md5="'..KeyB64..'">'
+			Lc+=1;Lines[Lc]=TConcat(Wrapped,"\n")
+			Lc+=1;Lines[Lc]="\t\t</SharedString>"
+		end
+		Lc+=1;Lines[Lc]="\t</SharedStrings>"
+	end
+	local TabCache=TCreate(8)
+	for D=0,7 do TabCache[D]=SRep("\t",D) end
+	local function GetTab(D) return TabCache[D] or SRep("\t",D) end
+	local Prefix=Converter.ReferentPrefix
+	local WStack={}
+	local Wsp=0
+	for Ri=#Roots,1,-1 do Wsp+=1;WStack[Wsp]={N=Roots[Ri],D=1} end
+	while Wsp>0 do
+		local Entry=WStack[Wsp]
+		Wsp-=1
+		if Entry.Close then
+			Lc+=1;Lines[Lc]=Entry.Close
+		else
+			local Node=Entry.N
+			local Indent=Entry.D
+			local Tab=GetTab(Indent)
+			local Tab1=GetTab(Indent+1)
+			local Tab2=GetTab(Indent+2)
+			Lc+=1;Lines[Lc]=Tab..'<Item class="'..XmlEscape(Node.ClassName)..'" referent="'..Prefix..Node.Referent..'">'
+			Lc+=1;Lines[Lc]=Tab1.."<Properties>"
+			local PNames={}
+			local Pnc=0
+			for PName in Pairs(Node.Properties) do Pnc+=1;PNames[Pnc]=PName end
+			TSort(PNames)
+			for Pi=1,Pnc do
+				local PName=PNames[Pi]
+				local Prop=Node.Properties[PName]
+				local TypeId,Value
+				if Type(Prop)=="table" and Prop.TypeId then
+					TypeId=Prop.TypeId
+					Value=Prop.Value
+				elseif Type(Prop)=="table" and Prop.XmlTag then
+					TypeId=XmlTagToTypeId[Prop.XmlTag] or 0x01
+					Value=GetType(TypeId).ReadXml(Prop.Text,Prop.Sub or {})
+				else
+					continue
+				end
+				if TypeId==0x01 and ContentProps[PName] then
+					TypeId=0x22
+				elseif TypeId==0x1C or TypeId==0x1E3 then
+					local Idx=Type(Value)=="number" and Value or ToNumber(Value) or 0
+					local Blob=SharedStrs and SharedStrs[Idx] or ""
+					if ContentProps[PName] then
+						TypeId=0x22
+						Value=Blob
+					elseif TypeId==0x1E3 then
+						Value=Blob
 					else
-						local ok,r=pcall(lz4Decompress,raw,uLen)
-						if ok then payload=r end
+						Value=Base64Encode(GetBlobKey(Blob))
 					end
-				else payload=ssub(input,dataPos,dataPos+uLen-1) end
-				if payload then
-					-- PROP layout: I4 typeIdx, I4 nameLen, name bytes, 1-byte typeId, data
-					local sp=1
-					local _typeIdx;_typeIdx,sp=sunpack("<I4",payload,sp)
-					local pnLen;pnLen,sp=sunpack("<I4",payload,sp)
-					sp+=pnLen  -- skip property name; sp now points at typeId byte
-					if sbyte(payload,sp)==0x1D then
-						-- rewrite 0x1D → 0x01; binary payload layout is identical
-						local newPayload=ssub(payload,1,sp-1)..chr[0x01]..ssub(payload,sp+1)
-						pc+=1;parts[pc]=makeChunk("PROP",newPayload,chunkIsZstd)
-						patched=true
+				end
+				local TypeInfo=GetType(TypeId)
+				local Tag=TypeInfo.XmlTag
+				local Inner=TypeInfo.WriteXml(Value)
+				if Inner~=nil then
+					local Encoded
+					if TypeId==0x1E4 or TypeId==0x1D then
+						local Sv=ToString(Inner or "")
+						Encoded="<![CDATA["..(Sv:gsub("]]>","]]]]><![CDATA[>")).."]]>"
+					elseif TypeId==0x01 then
+						local Sv=ToString(Inner or "")
+						if Sv:find("[\x00-\x08\x0B\x0C\x0E-\x1F\x7F-\xFF]") then
+							Encoded=Base64Encode(Sv)
+							Tag="BinaryString"
+						else
+							Encoded=XmlEscape(Sv)
+						end
+					elseif TypeId==0x02 or TypeId==0x03 or TypeId==0x04 or TypeId==0x05 or TypeId==0x0B or TypeId==0x12 or TypeId==0x15 or TypeId==0x16 or TypeId==0x17 or TypeId==0x1B or TypeId==0x1C or TypeId==0x21 then
+						Encoded=XmlEscape(ToString(Inner or ""))
+					else
+						Encoded=Inner
+					end
+					local ExtraAttr=TypeId==0x1D and ' roblox:type="Bytecode"' or ""
+					if TypeId==0x1D then
+						Lc+=1;Lines[Lc]=Tab2.."<!-- InternalType=Bytecode (0x1D); requires InternalRbxm=true in XMLToBinary to convert back -->"
+					end
+					Lc+=1;Lines[Lc]=Tab2.."<"..Tag..' name="'..PName..'"'..ExtraAttr..">"..Encoded.."</"..Tag..">"
+				end
+			end
+			Lc+=1;Lines[Lc]=Tab1.."</Properties>"
+			Wsp+=1;WStack[Wsp]={Close=Tab.."</Item>"}
+			local Ch=Node.Children
+			for I=#Ch,1,-1 do Wsp+=1;WStack[Wsp]={N=Ch[I],D=Indent+1} end
+		end
+	end
+	Lc+=1;Lines[Lc]="</roblox>"
+	return TConcat(Lines,"\n")
+end
+
+function Converter.XMLToBinary(XmlString,UseZstd,InternalRbxm)
+	Assert(Type(XmlString)=="string" and #XmlString>0,"XMLToBinary: expected a non-empty XML string")
+	local Roots,XmlSharedStrings,SigChunks=ParseXml(XmlString)
+	Assert(#Roots>0,"XMLToBinary: no instances found in XML string")
+	return SerializeBinary(Roots,XmlSharedStrings,UseZstd==true,SigChunks,InternalRbxm==true)
+end
+
+function Converter.BinaryToXML(BinaryString,InternalRbxm)
+	Assert(Type(BinaryString)=="string" and #BinaryString>0,"BinaryToXML: expected a non-empty binary string")
+	local Roots,SharedStrs,SharedKeys,SigChunks=ParseBinary(BinaryString,InternalRbxm==true)
+	Assert(#Roots>0,"BinaryToXML: no instances found in binary string")
+	return SerializeXml(Roots,SharedStrs,SharedKeys,SigChunks)
+end
+
+function Converter.ParseSignatureChunk(Payload)
+	Assert(Type(Payload)=="string" and #Payload>0,"ParseSignatureChunk: expected a non-empty decompressed SIGN/SIGU payload")
+	local Ok,Entries=PCall(ParseSigEntries,Payload)
+	if not Ok then return nil,false end
+	local Ok2,Rebuilt=PCall(BuildSigEntries,Entries)
+	return Entries,Ok2 and Rebuilt==Payload
+end
+
+function Converter.BuildSignatureChunk(Entries)
+	Assert(Type(Entries)=="table","BuildSignatureChunk: expected an array of {PublicKeyId, Signature} entries")
+	for I,E in IPairs(Entries) do
+		Assert(Type(E.PublicKeyId)=="number",("BuildSignatureChunk: Entries[%d].PublicKeyId must be a number"):format(I))
+		Assert(Type(E.Signature)=="string",("BuildSignatureChunk: Entries[%d].Signature must be a string"):format(I))
+	end
+	return BuildSigEntries(Entries)
+end
+
+local FolderItem='<Item class="Folder"'
+local ServiceReplace={Terrain=FolderItem}
+for Name in Pairs(ServiceClasses) do ServiceReplace[Name]=FolderItem end
+
+local function DecodeChunkPayload(Input,DataPos,CLen,ULen)
+	if CLen==0 then
+		return SSub(Input,DataPos,DataPos+ULen-1),false
+	end
+	local Raw=SSub(Input,DataPos,DataPos+CLen-1)
+	if SSub(Raw,1,4)==ZstdMagic then
+		local Ok,Result=PCall(ZstdDecompress,Raw)
+		return Ok and Result or nil,true
+	end
+	local Ok,Result=PCall(Lz4Decompress,Raw,ULen)
+	return Ok and Result or nil,false
+end
+
+function Converter.FixStudioXml(Input)
+	Assert(Type(Input)=="string" and #Input>0,"FixStudioXml: expected a non-empty string")
+	if SSub(Input,1,16)~=RbxMagic then
+		return (Input:gsub('<Item class="([^"]*)"',ServiceReplace))
+	end
+	local Parts={}
+	local Pc=0
+	local HeaderSize=32
+	Pc+=1;Parts[Pc]=SSub(Input,1,HeaderSize)
+	local Pos=HeaderSize+1
+	local N=#Input
+	while Pos<=N do
+		if Pos+15>N then Pc+=1;Parts[Pc]=SSub(Input,Pos);break end
+		local ChunkName=SSub(Input,Pos,Pos+3)
+		local CLen=SUnpack("<I4",Input,Pos+4)
+		local ULen=SUnpack("<I4",Input,Pos+8)
+		local DataPos=Pos+16
+		local DataSize=CLen>0 and CLen or ULen
+		local NextPos=DataPos+DataSize
+		if SSub(ChunkName,1,3)=="END" then Pc+=1;Parts[Pc]=SSub(Input,Pos);break end
+		local Patched=false
+		if ChunkName=="INST" then
+			local Payload,ChunkIsZstd=DecodeChunkPayload(Input,DataPos,CLen,ULen)
+			if Payload then
+				local Sp=1
+				local TypeIdx
+				TypeIdx,Sp=SUnpack("<I4",Payload,Sp)
+				local CnLen
+				CnLen,Sp=SUnpack("<I4",Payload,Sp)
+				local ClassName=SSub(Payload,Sp,Sp+CnLen-1)
+				Sp+=CnLen
+				if ServiceClasses[ClassName] or ClassName=="Terrain" then
+					local Rest=SSub(Payload,Sp+1)
+					local NewPayload=SPack("<I4",TypeIdx)..SPack("<I4",6).."Folder".."\x00"..Rest
+					Pc+=1;Parts[Pc]=MakeChunk("INST",NewPayload,ChunkIsZstd)
+					Patched=true
+				end
+			end
+		end
+		if not Patched then Pc+=1;Parts[Pc]=SSub(Input,Pos,NextPos-1) end
+		Pos=NextPos
+	end
+	return TConcat(Parts)
+end
+
+function Converter.FixInternalXml(Input)
+	Assert(Type(Input)=="string" and #Input>0,"FixInternalXml: expected a non-empty string")
+	if SSub(Input,1,16)~=RbxMagic then
+		return (Input:gsub(' roblox:type="Bytecode"',""))
+	end
+	local Parts={}
+	local Pc=0
+	local HeaderSize=32
+	Pc+=1;Parts[Pc]=SSub(Input,1,HeaderSize)
+	local Pos=HeaderSize+1
+	local N=#Input
+	while Pos<=N do
+		if Pos+15>N then Pc+=1;Parts[Pc]=SSub(Input,Pos);break end
+		local ChunkName=SSub(Input,Pos,Pos+3)
+		local CLen=SUnpack("<I4",Input,Pos+4)
+		local ULen=SUnpack("<I4",Input,Pos+8)
+		local DataPos=Pos+16
+		local DataSize=CLen>0 and CLen or ULen
+		local NextPos=DataPos+DataSize
+		if SSub(ChunkName,1,3)=="END" then Pc+=1;Parts[Pc]=SSub(Input,Pos);break end
+		local Patched=false
+		if ChunkName=="PROP" then
+			local IsZstd=false
+			local Raw
+			local Payload
+			local Head
+			if CLen==0 then
+				Payload=SSub(Input,DataPos,DataPos+ULen-1)
+				Head=Payload
+			else
+				Raw=SSub(Input,DataPos,DataPos+CLen-1)
+				IsZstd=SSub(Raw,1,4)==ZstdMagic
+				if IsZstd then
+					local Ok,Result=PCall(ZstdDecompress,Raw)
+					if Ok then Payload=Result;Head=Result end
+				else
+					local Ok,Result=PCall(Lz4Decompress,Raw,ULen,512)
+					if Ok then Head=Result end
+				end
+			end
+			if Head and #Head>=8 then
+				local _,S1=SUnpack("<I4",Head,1)
+				local NameLen,S2=SUnpack("<I4",Head,S1)
+				local TypePos=S2+NameLen
+				if TypePos>#Head and not Payload then
+					local Ok,Result=PCall(Lz4Decompress,Raw,ULen)
+					if Ok then Payload=Result;Head=Result end
+				end
+				if SByte(Head,TypePos)==0x1D then
+					if not Payload then
+						local Ok,Result=PCall(Lz4Decompress,Raw,ULen)
+						if Ok then Payload=Result end
+					end
+					if Payload then
+						local NewPayload=SSub(Payload,1,TypePos-1)..Chr[0x01]..SSub(Payload,TypePos+1)
+						Pc+=1;Parts[Pc]=MakeChunk("PROP",NewPayload,IsZstd)
+						Patched=true
 					end
 				end
 			end
-			if not patched then pc+=1;parts[pc]=ssub(input,pos,nextPos-1) end
-			pos=nextPos
 		end
-		return tconc(parts)
-	else
-		-- XML path: strip the roblox:type="Bytecode" attribute added by BinaryToXML.
-		-- The attribute can only appear on <ProtectedString> open tags, never inside
-		-- CDATA content, so a plain gsub is safe and O(n).
-		return (input:gsub(' roblox:type="Bytecode"',""))
+		if not Patched then Pc+=1;Parts[Pc]=SSub(Input,Pos,NextPos-1) end
+		Pos=NextPos
 	end
+	return TConcat(Parts)
 end
+
 return Converter
