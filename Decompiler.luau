@@ -524,9 +524,22 @@ do
 	end
 
 	-- ---- header parser ------------------------------------------------------
-	local function InferType(f)
+	local function ParseCases(text, signature, anchor)
+		local start = type(text) == "string" and text:find(signature, 1, true)
+		local stop = start and text:find("return", start, true)
+		if not stop then return nil end
+		local set = {}
+		for name in text:sub(start, stop):gmatch("case%s+LOP_([%u%d_]+)") do set[name] = true end
+		return set[anchor] and set or nil
+	end
+
+	local function InferType(f, name, jumps)
 		if f.E then return "isAx" end
-		if f.D then return f.A and "iAsBx" or "isBx" end
+		if jumps and jumps[name] then return f.A and "iAsBx" or "isBx" end
+		if f.D then
+			if jumps then return "iABx" end
+			return f.A and "iAsBx" or "isBx"
+		end
 		local key = (f.A and "A" or "") .. (f.B and "B" or "") .. (f.C and "C" or "")
 		if key == "A" then return "iA" elseif key == "AB" then return "iAB" elseif key == "AC" then return "iAC" end
 		return key ~= "" and "iABC" or "none"
@@ -567,7 +580,7 @@ do
 		return n:lower()
 	end
 
-	local function ParseHeader(text)
+	local function ParseHeader(text, utils)
 		local _, oe = text:find("enum%s+LuauOpcode%s*{")
 		if not oe then return nil, "enum LuauOpcode not found" end
 		local oend = text:find("LOP__COUNT", oe, true)
@@ -585,12 +598,17 @@ do
 			end
 		end
 
+		local lengths = ParseCases(utils, "getOpLength(LuauOpcode", "GETIMPORT")
+		local jumps = ParseCases(utils, "isJumpD(LuauOpcode", "JUMP")
+
 		local opcodes = {}
 		for i, r in ipairs(rawOps) do
 			local f = r.block.fields
+			local aux = r.block.aux and true or false
+			if lengths then aux = lengths[r.name] == true end
 			opcodes[i] = {
-				Name = r.name, Number = ((i - 1) * OPCODE_MULT) % 256, Type = InferType(f),
-				Aux = r.block.aux and true or false, Since = since[r.name] or 3,
+				Name = r.name, Number = ((i - 1) * OPCODE_MULT) % 256, Type = InferType(f, r.name, jumps),
+				Aux = aux, Since = since[r.name] or 3,
 				Desc = r.block.desc or "", Fields = f,
 			}
 		end
@@ -625,6 +643,7 @@ do
 		return {
 			VersionMin = Num("LBC_VERSION_MIN"), VersionMax = Num("LBC_VERSION_MAX"),
 			Opcodes = opcodes, Builtins = builtins, UnknownConstants = unknownConstants,
+			ExactLengths = lengths ~= nil,
 		}
 	end
 
@@ -719,14 +738,18 @@ do
 			fps[op.Name] = Fingerprint(op)
 		end
 		local warnings = {}
+		if not d.ExactLengths then warnings[#warnings + 1] = "BytecodeUtils.h unavailable, instruction lengths were guessed from comments" end
+		if #auxMismatch > 0 then warnings[#warnings + 1] = "instruction length differs from built-in: " .. table.concat(auxMismatch, ", ") end
+		if #names > 0 then warnings[#warnings + 1] = "new opcodes are recognized but need handlers: " .. table.concat(names, ", ") end
+		if d.VersionMax > BytecodeUpdateStatus.LoaderVersionMax then warnings[#warnings + 1] = "new bytecode version " .. d.VersionMax .. " may need loader changes" end
 		if #d.UnknownConstants > 0 then
 			warnings[#warnings + 1] = "new constant types need manual support: " .. table.concat(d.UnknownConstants, ", ")
 		end
 		return true, { AddedOpcodes = names, AddedBuiltins = nb, Docs = docs, Warnings = warnings, Fingerprints = fps,
-			AuxMismatch = auxMismatch, StaleBuiltins = stale, UnknownConstants = d.UnknownConstants, HeaderVersionMax = d.VersionMax }
+			AuxMismatch = auxMismatch, StaleBuiltins = stale, UnknownConstants = d.UnknownConstants, HeaderVersionMax = d.VersionMax, ExactLengths = d.ExactLengths }
 	end
 
-	local function TryText(text, label)
+	local function TryText(text, utils, label)
 		if type(text) ~= "string" then return false, "no data" end
 		if #text > MAX_BYTES then return false, "header too large" end
 		if Cfg.ExpectedSha256 then
@@ -735,7 +758,7 @@ do
 			local ok, h = pcall(hashfn, text, "sha256")
 			if not ok or tostring(h):lower() ~= tostring(Cfg.ExpectedSha256):lower() then return false, "hash mismatch" end
 		end
-		local data, perr = ParseHeader(text)
+		local data, perr = ParseHeader(text, utils)
 		if not data then return false, "parse: " .. tostring(perr) end
 		local valid, vwhy = Validate(data)
 		if not valid then return false, "invalid (" .. vwhy .. ")" end
@@ -747,25 +770,21 @@ do
 
 	local function Run()
 		if Cfg.Enabled == false then BytecodeUpdateStatus.Source = "disabled"; return end
+		local base = "https://raw.githubusercontent.com/luau-lang/luau/" .. tostring(Cfg.Ref or "master") .. "/Common/include/Luau/"
 		local candidates = {}
 		if type(Cfg.Source) == "string" then
-			candidates[1] = { Cfg.Source, "inline" }
+			candidates[1] = { Cfg.Source, "inline", Cfg.UtilsSource }
 		else
-			local url = Cfg.Url or ("https://raw.githubusercontent.com/luau-lang/luau/" .. tostring(Cfg.Ref or "master") .. "/Common/include/Luau/Bytecode.h")
-			candidates[1] = { Fetch(url), "remote" }
-			local cacheFile = "NEX_Bytecode.h.cache"
-			if type(isfile) == "function" and type(readfile) == "function" then
-				local ok, cached = pcall(function() return isfile(cacheFile) and readfile(cacheFile) end)
-				if ok and cached then candidates[2] = { cached, "cache" } end
-			end
+			local utils = Cfg.UtilsSource
+			if not utils and (Cfg.UtilsUrl or not Cfg.Url) then utils = Fetch(Cfg.UtilsUrl or base .. "BytecodeUtils.h") end
+			candidates[1] = { Fetch(Cfg.Url or base .. "Bytecode.h"), "remote", utils }
 		end
 		local lastErr
 		for _, c in ipairs(candidates) do
 			if c[1] then
-				local ok, info = TryText(c[1], c[2])
+				local ok, info = TryText(c[1], c[3], c[2])
 				if ok then
 					for k, v in pairs(info) do BytecodeUpdateStatus[k] = v end
-					if c[2] == "remote" and type(writefile) == "function" then pcall(writefile, "NEX_Bytecode.h.cache", c[1]) end
 					Log(string.format("bytecode tables updated from %s: max version %d, +%d opcodes, +%d builtins",
 						c[2], LbcVersionMax, #info.AddedOpcodes, info.AddedBuiltins))
 					for _, w in ipairs(info.Warnings) do Log("warning: " .. w) end
@@ -12100,7 +12119,7 @@ local function foldConditions(cfg)
 			local Yt, Yf = tm.t, tm.f
 			local did = false
 			local Y, Z, W
-			if foldUsable(X, Yt) then
+			if Yt ~= cfg.entry and foldUsable(X, Yt) then
 				Y = Yt
 				if Y.term.f == tm.f then
 					X.term = { k = "if", c = { t = "And", a = tm.c, b = Y.term.c }, t = Y.term.t, f = tm.f }
@@ -12113,7 +12132,7 @@ local function foldConditions(cfg)
 				end
 				if did then Y.dead = true end
 			end
-			if not did and foldUsable(X, Yf) then
+			if not did and Yf ~= cfg.entry and foldUsable(X, Yf) then
 				Y = Yf
 				if Y.term.t == tm.t then
 					X.term = { k = "if", c = { t = "Or", a = tm.c, b = Y.term.c }, t = tm.t, f = Y.term.f }
@@ -12200,7 +12219,7 @@ local function collapseDiamonds(cfg)
 			for side = 1, 2 do
 				local Y = (side == 1) and tm.t or tm.f
 				local M = (side == 1) and tm.f or tm.t
-				if Y ~= X and Y ~= M and not Y.dead and #Y.preds == 1 and singleDefBlock(Y)
+				if Y ~= X and Y ~= M and Y ~= cfg.entry and not Y.dead and #Y.preds == 1 and singleDefBlock(Y)
 					and Y.term.to == M and M ~= X then
 					local ydef = Y.stmts[1]
 					local r = ydef.dst
@@ -12233,7 +12252,7 @@ local function collapseDiamonds(cfg)
 			end
 			if not did then
 				local T, Fb = tm.t, tm.f
-				if T ~= X and Fb ~= X and not T.dead and not Fb.dead and #T.preds == 1 and #Fb.preds == 1
+				if T ~= X and Fb ~= X and T ~= cfg.entry and Fb ~= cfg.entry and not T.dead and not Fb.dead and #T.preds == 1 and #Fb.preds == 1
 					and singleDefBlock(T) and singleDefBlock(Fb)
 					and T.term.to == Fb.term.to and T.term.to ~= X
 					and T.stmts[1].dst == Fb.stmts[1].dst and not isRefLive(T.stmts[1].dst, T.stmts[1].pc) then
@@ -12300,7 +12319,7 @@ local function foldValueTests(cfg)
 			for side = 1, 2 do
 				local X = (side == 1) and tm.t or tm.f
 				local Z = (side == 1) and tm.f or tm.t
-				if X ~= P and X ~= Z and not X.dead and #X.preds == 1 and X.preds[1] == P
+				if X ~= P and X ~= cfg.entry and X ~= Z and not X.dead and #X.preds == 1 and X.preds[1] == P
 					and #X.stmts == 1 and X.stmts[1].k == "def" and X.term.k == "if" and not isMarker(X.term.c)
 					and X.term.t ~= X.term.f then
 					local d = X.stmts[1]
