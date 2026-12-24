@@ -35,42 +35,39 @@ local buffer_readstring = buffer.readstring
 local buffer_fromstring = buffer.fromstring
 local buffer_len = buffer.len
 
-local function SafeQuoteStr(s)
-	if type(s) ~= "string" then return '"?"' end
-	local pattern_finder = s.find
-	if not pattern_finder(s, "[\0-\31\127-\255]") then
-		return string_format("%q", s)
-	end
-	local out = table_create(#s)
-	local len  = #s
-	for i = 1, len do
-		local b = string_byte(s, i)
-		if     b == 0  then
-			local nb = (i < len) and string_byte(s, i + 1) or nil
-			out[#out + 1] = (nb and nb >= 48 and nb <= 57) and "\\000" or "\\0"
-		elseif b == 7  then out[#out + 1] = "\\a"
-		elseif b == 8  then out[#out + 1] = "\\b"
-		elseif b == 9  then out[#out + 1] = "\\t"
-		elseif b == 10 then out[#out + 1] = "\\n"
-		elseif b == 11 then out[#out + 1] = "\\v"
-		elseif b == 12 then out[#out + 1] = "\\f"
-		elseif b == 13 then out[#out + 1] = "\\r"
-		elseif b == 34 then out[#out + 1] = '\\"'
-		elseif b == 92 then out[#out + 1] = "\\\\"
-		elseif b < 32 or b == 127 then
-			local nb = (i < len) and string_byte(s, i + 1) or nil
-			if nb and nb >= 48 and nb <= 57 then
-				out[#out + 1] = string_format("\\%03d", b)
-			else
-				out[#out + 1] = string_format("\\%d", b)
-			end
-		elseif b >= 128 then
-			out[#out + 1] = string_format("\\%d", b)
-		else
-			out[#out + 1] = string_char(b)
+local SafeQuoteStr
+do
+	local Escapes = {
+		["\a"] = "\\a", ["\b"] = "\\b", ["\t"] = "\\t", ["\n"] = "\\n",
+		["\v"] = "\\v", ["\f"] = "\\f", ["\r"] = "\\r",
+		['"'] = '\\"', ["\\"] = "\\\\",
+	}
+	for code = 0, 255 do
+		local c = string_char(code)
+		if (code < 32 or code >= 127) and not Escapes[c] then
+			Escapes[c] = "\\" .. code
 		end
 	end
-	return '"' .. table_concat(out) .. '"'
+
+	function SafeQuoteStr(s)
+		if type(s) ~= "string" then return '"?"' end
+		if not string.find(s, "[%z\1-\31\127-\255]") then
+			return string_format("%q", s)
+		end
+		local body = string.gsub(s, '()([%z\1-\31"\\\127-\255])', function(pos, c)
+			local nextByte = string_byte(s, pos + 1)
+			local digitNext = nextByte and nextByte >= 48 and nextByte <= 57
+			local code = string_byte(c)
+			if code == 0 then
+				return digitNext and "\\000" or "\\0"
+			end
+			if digitNext and (code < 7 or (code > 13 and code < 32) or code == 127) then
+				return string_format("\\%03d", code)
+			end
+			return Escapes[c]
+		end)
+		return '"' .. body .. '"'
+	end
 end
 
 local NewOpcode = function(Name, Type, Number, Aux)
@@ -362,6 +359,14 @@ local BuiltInFunctionsMap = {
 	[130] = "integer.bswap",
 	[131] = "buffer.readinteger",
 	[132] = "buffer.writeinteger",
+	[133] = "table.create",
+	[134] = "table.clear",
+	[135] = "buffer.readvectorf32x2",
+	[136] = "buffer.readvectorf32x3",
+	[137] = "buffer.readvectorf32x4",
+	[138] = "buffer.writevectorf32x2",
+	[139] = "buffer.writevectorf32x3",
+	[140] = "buffer.writevectorf32x4",
 }
 
 local LbcConstantBoolean = 1
@@ -5472,91 +5477,129 @@ local function raise(line, fmt, ...)
 	error(string.format(":%d: ", line or 0) .. string.format(fmt, ...), 0)
 end
 
-local function forEachChild(node, f)
-	local k = node.k
-	if k == "Call" then
-		f(node.func)
-		for _, a in node.args do
-			f(a)
-		end
-	elseif k == "IndexName" or k == "Assert" or k == "Group" or k == "Unary" then
-		f(node.expr)
-	elseif k == "IndexExpr" then
-		f(node.expr)
-		f(node.index)
-	elseif k == "Function" then
-		f(node.body)
-	elseif k == "Table" then
-		for _, item in node.items do
-			if item.key then
-				f(item.key)
+local forEachChild
+do
+	local ChildVisitors = {
+		Call = function(Node, Visit)
+			Visit(Node.func)
+			for _, Child in Node.args do
+				Visit(Child)
 			end
-			f(item.value)
+		end,
+		IndexName = function(Node, Visit)
+			Visit(Node.expr)
+		end,
+		Assert = function(Node, Visit)
+			Visit(Node.expr)
+		end,
+		Group = function(Node, Visit)
+			Visit(Node.expr)
+		end,
+		Unary = function(Node, Visit)
+			Visit(Node.expr)
+		end,
+		IndexExpr = function(Node, Visit)
+			Visit(Node.expr)
+			Visit(Node.index)
+		end,
+		Function = function(Node, Visit)
+			Visit(Node.body)
+		end,
+		Table = function(Node, Visit)
+			for _, Item in Node.items do
+				if Item.key then
+					Visit(Item.key)
+				end
+				Visit(Item.value)
+			end
+		end,
+		Binary = function(Node, Visit)
+			Visit(Node.left)
+			Visit(Node.right)
+		end,
+		IfElse = function(Node, Visit)
+			Visit(Node.condition)
+			Visit(Node.trueExpr)
+			Visit(Node.falseExpr)
+		end,
+		Interp = function(Node, Visit)
+			for _, Child in Node.expressions do
+				Visit(Child)
+			end
+		end,
+		Block = function(Node, Visit)
+			for _, Child in Node.body do
+				Visit(Child)
+			end
+		end,
+		If = function(Node, Visit)
+			Visit(Node.condition)
+			Visit(Node.thenbody)
+			if Node.elsebody then
+				Visit(Node.elsebody)
+			end
+		end,
+		While = function(Node, Visit)
+			Visit(Node.condition)
+			Visit(Node.body)
+		end,
+		Repeat = function(Node, Visit)
+			Visit(Node.body)
+			Visit(Node.condition)
+		end,
+		Return = function(Node, Visit)
+			for _, Child in Node.list do
+				Visit(Child)
+			end
+		end,
+		ExprStat = function(Node, Visit)
+			Visit(Node.expr)
+		end,
+		LocalStat = function(Node, Visit)
+			for _, Child in Node.values do
+				Visit(Child)
+			end
+		end,
+		For = function(Node, Visit)
+			Visit(Node.from)
+			Visit(Node.to)
+			if Node.step then
+				Visit(Node.step)
+			end
+			Visit(Node.body)
+		end,
+		ForIn = function(Node, Visit)
+			for _, Child in Node.values do
+				Visit(Child)
+			end
+			Visit(Node.body)
+		end,
+		Assign = function(Node, Visit)
+			for _, Child in Node.vars do
+				Visit(Child)
+			end
+			for _, Child in Node.values do
+				Visit(Child)
+			end
+		end,
+		CompoundAssign = function(Node, Visit)
+			Visit(Node.var)
+			Visit(Node.value)
+		end,
+		FunctionStat = function(Node, Visit)
+			Visit(Node.name)
+			Visit(Node.func)
+		end,
+		LocalFunction = function(Node, Visit)
+			Visit(Node.func)
+		end,
+	}
+
+	function forEachChild(node, f)
+		local visitor = ChildVisitors[node.k]
+		if visitor then
+			visitor(node, f)
 		end
-	elseif k == "Binary" then
-		f(node.left)
-		f(node.right)
-	elseif k == "IfElse" then
-		f(node.condition)
-		f(node.trueExpr)
-		f(node.falseExpr)
-	elseif k == "Interp" then
-		for _, e in node.expressions do
-			f(e)
-		end
-	elseif k == "Block" then
-		for _, s in node.body do
-			f(s)
-		end
-	elseif k == "If" then
-		f(node.condition)
-		f(node.thenbody)
-		if node.elsebody then
-			f(node.elsebody)
-		end
-	elseif k == "While" then
-		f(node.condition)
-		f(node.body)
-	elseif k == "Repeat" then
-		f(node.body)
-		f(node.condition)
-	elseif k == "Return" then
-		for _, e in node.list do
-			f(e)
-		end
-	elseif k == "ExprStat" then
-		f(node.expr)
-	elseif k == "LocalStat" then
-		for _, e in node.values do
-			f(e)
-		end
-	elseif k == "For" then
-		f(node.from)
-		f(node.to)
-		if node.step then
-			f(node.step)
-		end
-		f(node.body)
-	elseif k == "ForIn" then
-		for _, e in node.values do
-			f(e)
-		end
-		f(node.body)
-	elseif k == "Assign" then
-		for _, e in node.vars do
-			f(e)
-		end
-		for _, e in node.values do
-			f(e)
-		end
-	elseif k == "CompoundAssign" then
-		f(node.var)
-		f(node.value)
-	elseif k == "FunctionStat" then
-		f(node.name)
-		f(node.func)
-	elseif k == "LocalFunction" then
-		f(node.func)
 	end
 end
 
